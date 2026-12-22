@@ -1,0 +1,18 @@
+# Build output (tools/make-adf.ps1, Makefile)
+obj/
+out/
+
+# Host test builds (tools/tests/lha-host/build.sh)
+tools/tests/lha-host/build/
+tools/tests/lha-host/**/*.exe
+*.pdb
+*.ilk
+
+# wbrun is built from wbrun.s by tools/wbrun/build.ps1
+tools/wbrun/wbrun
+tools/wbrun/*.elf
+tools/wbrun/*.o
+
+# Python
+__pycache__/
+*.pyc
