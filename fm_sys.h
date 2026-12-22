@@ -1,6 +1,6 @@
 // fm_sys - runtime capability detection and fixed chip-memory pools.
 // Design D1 (1.3 baseline + runtime enhancement) and D5 (fixed pools,
-// stream everything) from openspec/changes/amiga-file-manager/design.md.
+// stream everything) from openspec/changes/archive/2026-12-22-amiga-file-manager/design.md.
 #pragma once
 
 #include <exec/types.h>
