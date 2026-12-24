@@ -32,6 +32,7 @@ struct ados_dir {
 
 static struct ados_dir dirs[FM_ADOS_MAX_DIRS] __attribute__((aligned(4)));
 static struct FileInfoBlock stat_fib __attribute__((aligned(4)));
+static struct FileInfoBlock link_fib __attribute__((aligned(4)));
 static BPTR files[FM_ADOS_MAX_FILES]; // open file handles, 0 = slot free
 static LONG last_error;  // AmigaDOS IoErr() of the last failure
 static int last_fm_err;  // FM_ERR_* of the last failure
@@ -176,6 +177,28 @@ LONG fm_ados_readdir(struct fm_file *f, struct fm_entry *e) {
 		return fail_ioerr();
 	}
 	fib_to_entry(&d->fib, e);
+	// A soft link (ST_SOFTLINK, a positive type whatever it points to)
+	// is what it points to: Lock follows it. RAM:Disk.info on Workbench
+	// 3.x is one (-> ENVARC:Sys/def_RAM.info), and was shown as a drawer.
+	// The entry keeps the link's name; a link whose target is missing
+	// (or on a disk that is not there - no requester) counts as a file.
+	if (d->fib.fib_DirEntryType == ST_SOFTLINK) {
+		APTR old = fm_sys_quiet();
+		BPTR was = CurrentDir(d->lock); // the name is relative to it
+		BPTR l = Lock((CONST_STRPTR)d->fib.fib_FileName, ACCESS_READ);
+		CurrentDir(was);
+		if (l && Examine(l, &link_fib)) {
+			e->is_dir = link_fib.fib_DirEntryType > 0;
+			e->size = e->is_dir ? 0 : (ULONG)link_fib.fib_Size;
+		} else {
+			e->is_dir = 0;
+			e->size = 0;
+		}
+		e->type = e->is_dir ? FM_TYPE_DIR : FM_TYPE_FILE;
+		if (l)
+			UnLock(l);
+		fm_sys_loud(old);
+	}
 	return 1;
 }
 
