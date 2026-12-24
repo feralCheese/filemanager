@@ -977,12 +977,83 @@ void fm_pane_draw(void) {
 
 static int reload_in_place; // re-reading the drawer shown: paint over it
 
+// Re-listing in place (change auto-refresh): what the user had, put back
+// by name as the drawer streams in again. Selected names are kept up to
+// RELIST_NAMES bytes (beyond that the rest of a huge selection is lost,
+// as after an operation), in a buffer taken from the scratch pool on the
+// first re-list - only Kickstart 2.0+ re-lists, so the baseline pays
+// nothing.
+#define RELIST_NAMES 1024
+static char *relist_sel;              // selected names, NUL-separated
+static UWORD relist_len;
+static char relist_cur[FM_MAX_NAME];  // the cursor's entry
+static ULONG relist_row, relist_cursor;
+static int relisting;
+
+static void open_listing(const char *p, int keep);
+static void set_sel(ULONG i, int on);
+
 void fm_pane_open(const char *p) {
+	relisting = 0;
+	open_listing(p, 0);
+}
+
+int fm_pane_relist(void) {
+	const struct pentry *e;
+	ULONG i;
+
+	if (results_mode || loading || !path[0] || !rp)
+		return 0;
+	if (!relist_sel) // none left: re-list without the selection
+		relist_sel = (char *)fm_pool_alloc(FM_POOL_SCRATCH, RELIST_NAMES);
+	relist_len = 0;
+	for (i = 0; relist_sel && i < count && i < MAX_SEL; i++) {
+		if (is_sel(i) && (e = entry_at(i)) != 0) {
+			int l = (int)strlen(e->name) + 1;
+			if (relist_len + l > RELIST_NAMES)
+				break;
+			memcpy(relist_sel + relist_len, e->name, (unsigned long)l);
+			relist_len = (UWORD)(relist_len + l);
+		}
+	}
+	e = entry_at(cursor);
+	relist_cur[0] = 0;
+	if (e)
+		memcpy(relist_cur, e->name, FM_MAX_NAME);
+	relist_row = first_row;
+	relist_cursor = cursor;
+	relisting = 1;
+	open_listing(path, 1);
+	return 1;
+}
+
+// A newly streamed entry i: selected again / the cursor again if it was.
+static void relist_match(ULONG i) {
+	const struct pentry *e = entry_at(i);
+	UWORD o = 0;
+	if (!e)
+		return;
+	while (o < relist_len) {
+		if (strncmp(relist_sel + o, e->name, FM_MAX_NAME) == 0) {
+			set_sel(i, 1);
+			break;
+		}
+		o = (UWORD)(o + strlen(relist_sel + o) + 1);
+	}
+	if (relist_cur[0] && strncmp(relist_cur, e->name, FM_MAX_NAME) == 0) {
+		cursor = anchor = i;
+		relist_cur[0] = 0;
+		relist_cursor = (ULONG)-1; // found
+	}
+}
+
+static void open_listing(const char *p, int keep) {
 	int i;
 	// The same drawer again (after an operation, Update), at the top:
 	// keep its picture and let the new listing paint over it cell by
-	// cell, instead of blanking the pane first.
-	int same = rp && !results_mode && first_row == 0 && path[0]
+	// cell, instead of blanking the pane first. Re-listing (keep) does
+	// that wherever the pane is scrolled.
+	int same = rp && !results_mode && path[0] && (first_row == 0 || keep)
 		   && fm_path_same(p, path);
 
 	close_dir();
@@ -992,7 +1063,7 @@ void fm_pane_open(const char *p) {
 	count = 0;
 	cache_base = 0;
 	cache_n = 0;
-	first_row = 0;
+	first_row = keep ? relist_row : 0;
 	error = 0;
 	prov = 0;
 	memset(selbits, 0, sizeof(selbits));
@@ -1013,12 +1084,13 @@ void fm_pane_open(const char *p) {
 	}
 	if (same && loading) {
 		reload_in_place = 1;
-		drawn_first = 0;
+		drawn_first = first_row * per_row();
 		drawn_valid = 1;
 		memset(drawn, 0xFF, sizeof(drawn)); // every cell paints in full
 		update_scroller();
 	} else {
 		reload_in_place = 0;
+		relisting = 0;
 		fm_pane_draw();
 	}
 }
@@ -1111,14 +1183,25 @@ int fm_pane_step(void) {
 		store(count, &e);
 		total_bytes += e.size;
 		count++;
+		if (relisting)
+			relist_match(count - 1);
 		draw_item(count - 1); // progressive display
 	}
 	update_scroller();
 	if (!loading) {
 		apply_sort(); // whole listing read: sort it if it all fits
-		// A fresh listing starts at the top: the cursor otherwise rode
-		// along with whatever entry happened to be read first.
-		if (!sel_count)
+		if (relisting) { // put the view back (clamped to the new count)
+			if (relist_cursor != (ULONG)-1)
+				cursor = anchor = count ? (relist_cursor < count
+							   ? relist_cursor
+							   : count - 1)
+							: 0;
+			if (first_row > max_first_row())
+				first_row = max_first_row();
+			relisting = 0;
+		} else if (!sel_count)
+			// A fresh listing starts at the top: the cursor otherwise
+			// rode along with whatever entry happened to be read first.
 			cursor = anchor = 0;
 		// Sorted: the order changed, repaint it all. In disk order the
 		// cells shown are already right: repaint only those whose state

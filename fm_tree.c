@@ -445,6 +445,14 @@ int fm_tree_init(void) {
 	return 1;
 }
 
+int fm_tree_refresh_selected(void) {
+	// Only a level that has been read: an unread one is read on expand.
+	if (selected == 0 || selected == NONE
+	    || !(nodes[selected].flags & TN_LOADED))
+		return 0;
+	return load_children(selected);
+}
+
 int fm_tree_refresh(void) {
 	UWORD before = selected;
 	last_err = 0;

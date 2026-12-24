@@ -26,6 +26,7 @@
 #include "fm_wb.h"
 #include "fm_volwatch.h"
 #include "fm_dragimg.h"
+#include "fm_notify.h"
 
 #include <exec/types.h>
 #include <exec/memory.h>
@@ -714,6 +715,7 @@ static void navigate(void) {
 	have_free = p && p->volinfo
 		    && p->volinfo(cur_path, &free_kb, &(ULONG){ 0 }) == 0;
 	fm_pane_open(cur_path); // streams in from the event loop
+	fm_notify_watch(cur_path); // other programs' changes (2.0+)
 	draw_status();
 	busy(0); // the listing keeps it while it streams in
 }
@@ -767,7 +769,46 @@ static void after_op(void) {
 	state.has_dir = (UBYTE)(cur_path[0] != 0);
 	state.selected = 0;
 	fm_pane_open(cur_path); // selection is gone with the old listing
+	fm_notify_watch(cur_path); // the drawer may have moved up
+	fm_notify_drop(); // our own changes: just re-listed
 	sync_menus();
+	draw_status();
+}
+
+// ---- automatic refresh (change auto-refresh) --------------------------------
+// Another program changed the drawer shown (fm_notify, 2.0+): read it
+// again in place - scroll position, selection and cursor kept - and the
+// tree's sub-drawers of it. Waits while a drag, band or divider move is
+// on, or while a listing still streams in (refresh_pending). If the
+// drawer itself is gone, the tree moves up as after an operation.
+static int refresh_pending;
+
+static void auto_refresh(void) {
+	const struct fm_provider_ops *p;
+	struct fm_entry e;
+	APTR old;
+	int gone;
+
+	refresh_pending = 0;
+	if (!cur_path[0] || fm_pane_in_results())
+		return;
+	p = fm_provider_for_path(cur_path);
+	old = fm_sys_quiet(); // a missing drawer must not ask for a disk
+	gone = !p || p->stat(cur_path, &e) != 0;
+	fm_sys_loud(old);
+	if (gone) {
+		after_op(); // the tree moves to the nearest parent
+		return;
+	}
+	if (fm_tree_refresh_selected() == 0)
+		fm_tree_draw();
+	have_free = p->volinfo
+		    && p->volinfo(cur_path, &free_kb, &(ULONG){ 0 }) == 0;
+	if (fm_pane_relist()) {
+		ULONG n = fm_pane_selected_count();
+		state.selected = (UWORD)(n > 0xFFFF ? 0xFFFF : n);
+		sync_menus();
+	}
 	draw_status();
 }
 
@@ -3308,6 +3349,7 @@ int fm_ui_run(void) {
 		int num = fm_ipc_open(win);
 		fm_wb_open(win); // Workbench icons can be dropped here (2.0+)
 		fm_volwatch_open(); // disk changes: follow-up volume checks
+		fm_notify_open();   // other programs' changes (2.0+)
 		if (num > 1) {
 			title[13] = (char)('0' + num);
 			title[14] = 0;
@@ -3329,10 +3371,16 @@ int fm_ui_run(void) {
 		    && win->UserPort->mp_MsgList.lh_TailPred
 		       == (struct Node *)&win->UserPort->mp_MsgList)
 			Wait((1UL << win->UserPort->mp_SigBit) | fm_ipc_sigmask()
-			     | fm_wb_sigmask() | fm_volwatch_sigmask());
+			     | fm_wb_sigmask() | fm_volwatch_sigmask()
+			     | fm_notify_sigmask());
 		if (fm_volwatch_due() || (vol_pending && !dragging && !banding
 					  && !splitting))
 			volume_check();
+		if (fm_notify_due())
+			refresh_pending = 1;
+		if (refresh_pending && !dragging && !banding && !splitting
+		    && !fm_pane_loading())
+			auto_refresh();
 		while (!quit && (msg = (struct IntuiMessage *)GetMsg(win->UserPort))) {
 			ULONG cls = msg->Class;
 			UWORD code = msg->Code, qual = msg->Qualifier;
@@ -3577,6 +3625,7 @@ int fm_ui_run(void) {
 	fm_busy_free();
 	fm_dragimg_free();
 	fm_volwatch_close();
+	fm_notify_close();
 	fm_wb_close();
 	fm_ipc_close();
 	ClearMenuStrip(win);

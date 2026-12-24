@@ -38,6 +38,10 @@ int fm_tree_key(UWORD rawkey);
 // expansion state of entries that still exist. Returns 1 when the
 // selection had to move (its directory disappeared).
 int fm_tree_refresh(void);
+// Re-read only the selected node's children, if they have been read
+// (change auto-refresh): new or removed sub-drawers of the drawer shown.
+// Returns 0 or FM_ERR_*.
+int fm_tree_refresh_selected(void);
 
 // Re-read only the volume list (no disk is read: mounted volumes come from
 // the DOS list), for disks inserted and removed (change volume-events).
