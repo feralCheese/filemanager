@@ -28,6 +28,7 @@
 #include "fm_dragimg.h"
 #include "fm_notify.h"
 #include "fm_hist.h"
+#include "fm_icons.h"
 
 #include <exec/types.h>
 #include <exec/memory.h>
@@ -109,6 +110,7 @@ static struct fm_cmd_def cmds[] = {
 	{ FM_CMD_VIEW_ICONS,   FM_MENU_VIEW, '1', FM_IS_VIEW,  "Icons" },
 	{ FM_CMD_VIEW_LIST,    FM_MENU_VIEW, '2', FM_IS_VIEW,  "List" },
 	{ FM_CMD_VIEW_DETAILS, FM_MENU_VIEW, '3', FM_IS_VIEW,  "Details" },
+	{ FM_CMD_VIEW_LARGE,   FM_MENU_VIEW, '4', FM_IS_VIEW,  "Large Icons" },
 	SEP(FM_MENU_VIEW),
 	{ FM_CMD_SORT_NONE,    FM_MENU_VIEW, 0,   FM_IS_SORT,  "Unsorted" },
 	{ FM_CMD_SORT_NAME,    FM_MENU_VIEW, 0,   FM_IS_SORT,  "Sort by Name" },
@@ -764,8 +766,8 @@ static void remember_view(void) {
 static void recall_view(void) {
 	UBYTE v = 0, so = 0, r = 0, d = 1;
 	fm_prefs_folder_get(cur_path, &v, &so, &r, &d);
-	if (v > 2)
-		v = 0;
+	if (v > 3 || (v == 3 && !fm_sys_info()->enhanced))
+		v = 0; // Large Icons only where offered: Icons elsewhere
 	if (so > 4)
 		so = 0;
 	state.view = (UBYTE)(FM_CMD_VIEW_ICONS + v);
@@ -773,7 +775,7 @@ static void recall_view(void) {
 	state.sort_rev = (UBYTE)(r != 0);
 	state.dirs_first = (UBYTE)(d != 0);
 	fm_pane_config(v == 0 ? FM_VIEW_ICONS : v == 1 ? FM_VIEW_LIST
-		       : FM_VIEW_DETAILS,
+		       : v == 2 ? FM_VIEW_DETAILS : FM_VIEW_LARGE,
 		       so ? FM_SORT_NAME + so - 1 : FM_SORT_NONE,
 		       state.sort_rev, state.dirs_first);
 }
@@ -1081,6 +1083,37 @@ static void icon_along(int move, const char *src, const char *dst,
 		fm_op_copy(si, di, pr);
 }
 
+// Large Icons (change large-icons-view): the view hides "<name>.info", so
+// Delete and Rename take an object's icon along. A missing icon is fine.
+static int icon_path(const char *p, char *out) {
+	int l = (int)strlen(p);
+	if (l + 6 > FM_MAX_PATH)
+		return 0;
+	memcpy(out, p, (unsigned long)l);
+	memcpy(out + l, ".info", 6);
+	return 1;
+}
+
+static void icon_delete(const char *path, struct fm_progress *pr) {
+	static char ip[FM_MAX_PATH + 6];
+	const struct fm_provider_ops *p;
+	struct fm_entry e;
+	if (!icon_path(path, ip) || !(p = fm_provider_for_path(ip))
+	    || p->stat(ip, &e))
+		return;
+	fm_op_delete(ip, 0, pr);
+}
+
+static int icon_rename(const char *from, const char *to) {
+	static char fi[FM_MAX_PATH + 6], ti[FM_MAX_PATH + 6];
+	const struct fm_provider_ops *p;
+	struct fm_entry e;
+	if (!icon_path(from, fi) || !icon_path(to, ti)
+	    || !(p = fm_provider_for_path(fi)) || p->stat(fi, &e))
+		return 0; // no icon: nothing to do
+	return fm_op_rename(fi, ti);
+}
+
 // Copy or move for a drop from another window (Windows rules): Shift
 // moves, Ctrl copies, otherwise the same volume moves and another volume
 // copies.
@@ -1194,6 +1227,8 @@ static void run_batch(int move, const char *dest_dir, const char *title,
 	ULONG idx = backward ? fm_pane_count() : 0, done = 0, k = 0;
 	ULONG total = src_count(), items, bytes;
 	int err = 0, ferr, r;
+	// Icons go along for Workbench drops, and when Large Icons hides them
+	int icons = with_icons || state.view == FM_CMD_VIEW_LARGE;
 
 	busy(1);
 	fm_progress_begin(&pr, win, title, 0, 0);
@@ -1210,7 +1245,7 @@ static void run_batch(int move, const char *dest_dir, const char *title,
 			err = FM_ERR_NOMEM;
 			break;
 		}
-		if (with_icons && ends_with_ci(src, ".info")) {
+		if (icons && ends_with_ci(src, ".info")) {
 			// the icon may have travelled already with its object
 			const struct fm_provider_ops *dp = fm_provider_for_path(dst);
 			struct fm_entry de;
@@ -1223,7 +1258,7 @@ static void run_batch(int move, const char *dest_dir, const char *title,
 		err = move ? fm_op_move(src, dst, &pr) : fm_op_copy(src, dst, &pr);
 		if (err)
 			break;
-		if (with_icons) // Workbench icons travel with their objects
+		if (icons) // Workbench icons travel with their objects
 			icon_along(move, src, dst, &pr);
 		if (notify_wb & 1)
 			fm_wb_notify(dst, 1);
@@ -1305,6 +1340,8 @@ static void run_delete(void) {
 		}
 		if (err)
 			break;
+		if (state.view == FM_CMD_VIEW_LARGE) // its hidden icon goes too
+			icon_delete(path, &pr);
 		done++;
 		snap(&pr, fk);
 	}
@@ -1367,6 +1404,8 @@ static void cmd_rename(void) {
 	if (fm_path_join(to, to, name))
 		return;
 	err = fm_op_rename(from, to);
+	if (!err && state.view == FM_CMD_VIEW_LARGE) // and its hidden icon
+		err = icon_rename(from, to);
 	report("Renamed", err ? 0 : 1, 1, err, 0);
 	after_op();
 }
@@ -3496,10 +3535,12 @@ static int dispatch_cmd(int cmd) {
 	case FM_CMD_VIEW_ICONS:
 	case FM_CMD_VIEW_LIST:
 	case FM_CMD_VIEW_DETAILS:
+	case FM_CMD_VIEW_LARGE:
 		state.view = (UBYTE)cmd;
 		fm_pane_set_view(cmd == FM_CMD_VIEW_ICONS ? FM_VIEW_ICONS
 				 : cmd == FM_CMD_VIEW_LIST ? FM_VIEW_LIST
-				 : FM_VIEW_DETAILS);
+				 : cmd == FM_CMD_VIEW_DETAILS ? FM_VIEW_DETAILS
+				 : FM_VIEW_LARGE);
 		remember_view();
 		break;
 	case FM_CMD_CUT:
@@ -3723,6 +3764,10 @@ int fm_ui_run(void) {
 		tree_row_h = (WORD)(wb.Height > 300 ? item_h + extra : item_h);
 	}
 	pack_setup(); // the create commands, from the archive providers
+	if (!fm_sys_info()->enhanced) // Large Icons: expanded 2.0+ systems only
+		for (i = 0; i < NCMDS; i++)
+			if (cmds[i].cmd == FM_CMD_VIEW_LARGE)
+				cmds[i].menu = FM_MENU_COUNT;
 	build_menus();
 	if (!fm_tree_init() || !fm_pane_init() || !fm_ops_init()) {
 		CloseLibrary((struct Library *)GfxBase);
@@ -3811,6 +3856,7 @@ int fm_ui_run(void) {
 		// Sleep until the window or another File Manager (a drop)
 		// has something - unless window messages are already queued.
 		if (!fm_pane_loading() && !fm_find_active()
+		    && !fm_pane_icons_pending()
 		    && win->UserPort->mp_MsgList.lh_TailPred
 		       == (struct Node *)&win->UserPort->mp_MsgList)
 			Wait((1UL << win->UserPort->mp_SigBit) | fm_ipc_sigmask()
@@ -4087,6 +4133,12 @@ int fm_ui_run(void) {
 			}
 			draw_status(); // running count
 		}
+		// Large Icons: one visible entry's icon per pass, when the
+		// listing is in and no input is waiting.
+		if (!quit && !fm_pane_loading()
+		    && win->UserPort->mp_MsgList.lh_TailPred
+		       == (struct Node *)&win->UserPort->mp_MsgList)
+			fm_pane_icon_step();
 		if (!quit && fm_find_active()) {
 			if (!fm_find_step())
 				find_finished(0);
@@ -4104,6 +4156,7 @@ int fm_ui_run(void) {
 	fm_pane_detach();
 	fm_tree_detach();
 	fm_clip_shutdown();
+	fm_icons_free(); // (before icon.library closes)
 	fm_assoc_shutdown();
 	fm_prefs_flush(); // folder views and the divider, if they changed
 	fm_busy_free();

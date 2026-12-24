@@ -34,6 +34,7 @@ enum fm_cmd {
 	FM_CMD_VIEW_ICONS,
 	FM_CMD_VIEW_LIST,
 	FM_CMD_VIEW_DETAILS,
+	FM_CMD_VIEW_LARGE, // Large Icons (enhanced systems; large-icons-view)
 	FM_CMD_SORT_NAME,  // sort key (one of four)
 	FM_CMD_SORT_SIZE,
 	FM_CMD_SORT_DATE,

@@ -9,6 +9,7 @@
 #include "fm_provider.h"
 #include "fm_ops.h"
 #include "fm_sys.h"
+#include "fm_icons.h"
 
 #include <intuition/intuition.h>
 #include <graphics/gfxbase.h>
@@ -70,7 +71,10 @@ struct pentry {
 // (FM_DRIVE_*; 0 = not a volume), for its icon (change drive-icons).
 #define PF_DRIVE_SHIFT 3
 #define PF_DRIVE (7 << PF_DRIVE_SHIFT)
-#define PF_KEEP (PF_ARCHIVE | PF_DRIVE)
+// Bit 6, Large Icons: a "<name>.info" for this entry was in the listing.
+#define PF_HASICON 0x40
+#define PF_KEEP (PF_ARCHIVE | PF_DRIVE | PF_HASICON)
+static int info_known; // Large Icons: PF_HASICON marks are complete
 #define DIRPOOL_SIZE 2048
 
 // Search results (task 5.2): entries from many directories; each relative
@@ -150,13 +154,18 @@ static WORD cell_w(void) {
 		return (WORD)(ICON_COLS_CH * fw);
 	case FM_VIEW_LIST:
 		return (WORD)((FM_MAX_NAME / 2 + 2) * fw); // 18 chars
+	case FM_VIEW_LARGE: { // the image area and a label of ~13 chars
+		WORD w = (WORD)(13 * fw);
+		return w > FM_ICON_AREA_W + 8 ? w : (WORD)(FM_ICON_AREA_W + 8);
+	}
 	default:
 		return area_w();
 	}
 }
 
 static WORD cell_h(void) {
-	return (WORD)(view == FM_VIEW_ICONS ? ICON_H + 3 + rh + 2 : rh);
+	return (WORD)(view == FM_VIEW_ICONS ? ICON_H + 3 + rh + 2
+		      : view == FM_VIEW_LARGE ? FM_ICON_AREA_H + 3 + rh + 2 : rh);
 }
 
 static ULONG per_row(void) {
@@ -765,36 +774,45 @@ static void draw_item(ULONG index) {
 		was = drawn[index - drawn_first];
 		drawn[index - drawn_first] = st;
 	}
-	fg = sel ? PEN_BG : (p->is_dir && view != FM_VIEW_ICONS ? PEN_ACCENT
-								: PEN_TEXT);
+	fg = sel ? PEN_BG : (p->is_dir && view != FM_VIEW_ICONS
+			     && view != FM_VIEW_LARGE ? PEN_ACCENT : PEN_TEXT);
 	bg = sel ? PEN_TEXT : PEN_BG;
-	if (view == FM_VIEW_ICONS) {
+	if (view == FM_VIEW_ICONS || view == FM_VIEW_LARGE) {
+		int large = view == FM_VIEW_LARGE;
+		WORD ih = large ? FM_ICON_AREA_H : ICON_H; // image area height
 		WORD ix = (WORD)(x + (cw - 28) / 2);
+		WORD iy = (WORD)(y + 1 + (large ? (FM_ICON_AREA_H - ICON_H) / 2 : 0));
 		// The X is drawn across the icon: clear the cell whenever the
-		// marker is on or was on, so taking it off leaves nothing.
-		if (marked || was == 0xFF || (was & 4))
+		// marker is on or was on, so taking it off leaves nothing. Large
+		// icons always: a real icon replaces its placeholder, and icons
+		// have transparent parts.
+		if (large || marked || was == 0xFF || (was & 4))
 			clear_rect(x, y, cw, ch);
-		if (p->is_dir && (p->flags & PF_DRIVE))
-			draw_volume_icon(ix, (WORD)(y + 1),
+		if (large && fm_icons_draw(rp, p->name,
+					   (WORD)(x + (cw - FM_ICON_AREA_W) / 2),
+					   (WORD)(y + 1), sel))
+			; // the real icon (or its default)
+		else if (p->is_dir && (p->flags & PF_DRIVE))
+			draw_volume_icon(ix, iy,
 					 ((p->flags & PF_DRIVE) >> PF_DRIVE_SHIFT) - 1);
 		else if (p->is_dir)
-			draw_drawer_icon(ix, (WORD)(y + 1));
+			draw_drawer_icon(ix, iy);
 		else if (!fm_sys_info()->enhanced)
-			draw_file_icon((WORD)(ix + 4), (WORD)(y + 1));
+			draw_file_icon((WORD)(ix + 4), iy);
 		else if (p->flags & PF_ARCHIVE)
-			draw_archive_icon((WORD)(ix + 4), (WORD)(y + 1));
+			draw_archive_icon((WORD)(ix + 4), iy);
 		else if (p->prot & FM_PROT_SCRIPT)
-			draw_script_icon((WORD)(ix + 4), (WORD)(y + 1));
+			draw_script_icon((WORD)(ix + 4), iy);
 		else if (ends_info(p->name))
-			draw_info_icon((WORD)(ix + 4), (WORD)(y + 1));
+			draw_info_icon((WORD)(ix + 4), iy);
 		else
-			draw_file_icon((WORD)(ix + 4), (WORD)(y + 1));
+			draw_file_icon((WORD)(ix + 4), iy);
 		{ // centred label, clipped to the cell
 			int len = (int)strlen(p->name), c = cols - 1;
 			WORD lx = x;
 			if (len < c)
 				lx = (WORD)(x + (cw - len * fw) / 2);
-			text_at(lx, (WORD)(y + ICON_H + 3), p->name,
+			text_at(lx, (WORD)(y + ih + 3), p->name,
 				len < c ? len : c, fg, bg);
 		}
 		SetAPen(rp, cur ? PEN_TEXT : PEN_BG); // cursor box on/off
@@ -1026,6 +1044,8 @@ static void select_wanted(void) {
 
 void fm_pane_open(const char *p) {
 	relisting = 0;
+	fm_icons_flush(); // another drawer (or view): its own icons
+	info_known = 0;
 	open_listing(p, 0);
 }
 
@@ -1197,6 +1217,107 @@ int fm_pane_item_path(ULONG index, char *out) {
 	return fm_path_join(out, out, p->name);
 }
 
+// ---- Large Icons (change large-icons-view) -----------------------------------
+// The view shows each entry with its own icon, so "<name>.info" entries
+// whose object is listed are taken out of the listing once it is complete
+// (and fully in memory); the object is marked PF_HASICON. An orphaned
+// .info stays. The selection and cursor follow the entries they were on.
+
+static int hide_info(void) {
+	static char base[FM_MAX_NAME];
+	ULONG i, j, w = 0, shift = 0;
+	int removed = 0;
+
+	info_known = 0;
+	if (view != FM_VIEW_LARGE || results_mode || !path[0] || cache_base != 0
+	    || cache_n != count)
+		return 0;
+	for (i = 0; i < count; i++)
+		cache[i].flags &= (UBYTE)~PF_HASICON;
+	for (i = 0; i < count; i++) { // mark objects; mark their .info (bit 0)
+		int l = (int)strlen(cache[i].name);
+		if (!ends_info(cache[i].name) || l <= 5)
+			continue;
+		memcpy(base, cache[i].name, (unsigned long)(l - 5));
+		base[l - 5] = 0;
+		for (j = 0; j < count; j++)
+			if (j != i && fm_name_cmp(cache[j].name, base) == 0) {
+				cache[j].flags |= PF_HASICON;
+				cache[i].flags |= 1; // to go
+				break;
+			}
+	}
+	total_bytes = sel_count = sel_bytes = 0;
+	for (i = 0; i < count; i++) { // compact; selection bits move along
+		int s = is_sel(i);
+		if (cache[i].flags & 1) {
+			removed = 1;
+			if (i < cursor)
+				shift++; // the cursor's entry moves down a place
+			continue;
+		}
+		if (w != i)
+			cache[w] = cache[i];
+		if (w < MAX_SEL) {
+			UBYTE bit = (UBYTE)(1 << (w & 7));
+			if (s) {
+				selbits[w >> 3] |= bit;
+				sel_count++;
+				sel_bytes += cache[w].size;
+			} else
+				selbits[w >> 3] &= (UBYTE)~bit;
+		}
+		total_bytes += cache[w].size;
+		w++;
+	}
+	for (i = w; i < count && i < MAX_SEL; i++)
+		selbits[i >> 3] &= (UBYTE)~(1 << (i & 7));
+	count = cache_n = (UWORD)w;
+	cursor = anchor = count ? (cursor - shift < count ? cursor - shift
+							  : count - 1)
+				: 0;
+	info_known = 1;
+	return removed;
+}
+
+// The entry's .info: 1 known to exist, 0 known not to, -1 unknown.
+static int has_info(const struct pentry *p) {
+	if (!info_known)
+		return -1;
+	return (p->flags & PF_HASICON) ? 1 : 0;
+}
+
+static int icon_scan(int load) {
+	ULONG i, first, last;
+	if (view != FM_VIEW_LARGE || loading || results_mode || !rp || !win)
+		return 0;
+	first = first_row * per_row();
+	last = first + rows_visible() * per_row();
+	if (last > count)
+		last = count;
+	for (i = first; i < last; i++) {
+		const struct pentry *p = entry_at(i);
+		if (!p || fm_icons_state(p->name) != FM_ICON_UNKNOWN)
+			continue;
+		if (!load)
+			return 1;
+		fm_icons_load(win->WScreen, path, p->name, has_info(p), p->is_dir);
+		if (drawn_valid && i >= drawn_first && i - drawn_first < MAX_VISIBLE)
+			drawn[i - drawn_first] = 0xFF;
+		draw_item(i);
+		return 1;
+	}
+	return 0;
+}
+
+int fm_pane_icon_step(void) {
+	return icon_scan(1);
+}
+
+int fm_pane_icons_pending(void) {
+	return icon_scan(0);
+}
+
 int fm_pane_step(void) {
 	struct fm_entry e;
 	int n;
@@ -1220,6 +1341,7 @@ int fm_pane_step(void) {
 	}
 	update_scroller();
 	if (!loading) {
+		int hid = hide_info(); // Large Icons: .info files go
 		apply_sort(); // whole listing read: sort it if it all fits
 		if (relisting) { // put the view back (clamped to the new count)
 			if (relist_cursor != (ULONG)-1)
@@ -1238,7 +1360,7 @@ int fm_pane_step(void) {
 		// Sorted: the order changed, repaint it all. In disk order the
 		// cells shown are already right: repaint only those whose state
 		// changed (the cursor), instead of the whole pane once more.
-		if (reload_in_place
+		if (reload_in_place || hid
 		    || (sort_key != FM_SORT_NONE && !sort_skipped && count > 1))
 			fm_pane_draw(); // (no flash: it paints over, see there)
 		else
@@ -1250,6 +1372,15 @@ int fm_pane_step(void) {
 
 void fm_pane_set_view(int v) {
 	ULONG first_index = first_row * per_row();
+	if ((v == FM_VIEW_LARGE) != (view == FM_VIEW_LARGE) && !results_mode
+	    && rp) {
+		// Large Icons hides .info entries the other views list: read
+		// the drawer again for the new view.
+		view = v;
+		hcol = 0;
+		fm_pane_open(path);
+		return;
+	}
 	view = v;
 	hcol = 0;
 	first_row = first_index / per_row(); // keep the same entries in view

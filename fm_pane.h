@@ -13,7 +13,8 @@
 #include <intuition/intuition.h>
 #include "fm_provider.h"
 
-enum fm_view { FM_VIEW_ICONS, FM_VIEW_LIST, FM_VIEW_DETAILS };
+enum fm_view { FM_VIEW_ICONS, FM_VIEW_LIST, FM_VIEW_DETAILS,
+	       FM_VIEW_LARGE }; // Large Icons: change large-icons-view
 // FM_SORT_NONE: disk order, as the provider streams it (the default; the
 // user starts sorting from a column header or the View menu).
 enum fm_sort { FM_SORT_NAME, FM_SORT_SIZE, FM_SORT_DATE, FM_SORT_TYPE,
@@ -48,6 +49,12 @@ void fm_pane_open(const char *path);
 // cursor are kept; the new listing paints over the old one. Returns 0
 // when there is nothing to re-list (results, still loading, the root).
 int fm_pane_relist(void);
+// Large Icons (change large-icons-view): load one visible entry's icon and
+// repaint it; returns 1 if it did (call while idle), 0 when every visible
+// entry has its icon (or another view is shown). fm_pane_icons_pending()
+// says whether a step would do anything, without loading.
+int fm_pane_icon_step(void);
+int fm_pane_icons_pending(void);
 // Select the entry called name (only it) once the listing now streaming
 // in is complete, and scroll to it (change address-toolbar).
 void fm_pane_select_when_loaded(const char *name);
