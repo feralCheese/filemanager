@@ -25,6 +25,7 @@
 #include "fm_ipc.h"
 #include "fm_wb.h"
 #include "fm_volwatch.h"
+#include "fm_dragimg.h"
 
 #include <exec/types.h>
 #include <exec/memory.h>
@@ -1546,18 +1547,216 @@ static void volume_check(void) {
 }
 static int drag_moved; // the pointer left the origin item
 
+// ---- drag feedback (change drag-feedback) -------------------------------------
+// While the pointer moves, what a release there would do is worked out the
+// same way the release does it (drag_resolve): a picture beside the
+// pointer (fm_dragimg; the pointer itself is left alone) shows the entry
+// count and a "+" for a copy, the status line names the operation and
+// destination. The destination is resolved only
+// when the thing under the pointer changes (a Workbench window means
+// asking Workbench for its drawers), copy or move again when Shift/Ctrl
+// change (decide_move may Lock both paths).
+enum { DT_NONE, DT_OWN, DT_OTHER, DT_WB, DT_WB_NO, DT_SAME };
+struct dkey {    // what is under the pointer:
+	char what;   // 'O' another File Manager, 'W' another window,
+		     // 'T' tree node, 'P' pane item (id -1: empty), 'N' none
+	LONG id;
+	APTR w;
+};
+#define DRAG_QUAL (IEQUALIFIER_LSHIFT | IEQUALIFIER_RSHIFT | IEQUALIFIER_CONTROL)
+static ULONG drag_n;               // entries carried
+static char drag_src[FM_MAX_PATH]; // the first one: decide_move's source
+static struct dkey drag_key;       // last resolved ...
+static int drag_kind;              // ... its DT_ result
+static char drag_dest[FM_MAX_PATH];
+static const char *drag_why;
+static UWORD drag_q;               // Shift/Ctrl when last decided
+static int drag_fb;                // the feedback is shown
+static WORD drag_mx, drag_my;      // last pointer position
+
+// What is under window point (mx, my): cheap, no disk or Workbench call.
+static void drag_key_at(WORD mx, WORD my, struct dkey *k) {
+	WORD sx = (WORD)(win->LeftEdge + mx), sy = (WORD)(win->TopEdge + my);
+	UWORD node;
+
+	k->id = 0;
+	k->w = 0;
+	if ((k->id = fm_ipc_window_at(sx, sy)) != 0) {
+		k->what = 'O';
+		return;
+	}
+	k->w = fm_wb_window_at(sx, sy);
+	if (k->w && k->w != (APTR)win) {
+		k->what = 'W';
+		return;
+	}
+	k->w = 0;
+	if ((node = fm_tree_hit(mx, my)) != FM_TREE_NO_NODE) {
+		k->what = 'T';
+		k->id = node;
+	} else if (mx >= pane_x && fm_pane_in_area(mx, my)) {
+		k->what = 'P';
+		k->id = fm_pane_item_at(mx, my);
+	} else
+		k->what = 'N';
+}
+
+// Where a release over k would put the entries: DT_OWN / DT_WB with dest
+// set, DT_WB_NO with *why, DT_OTHER (that window decides), DT_SAME (the
+// drawer they are in), DT_NONE.
+static int drag_resolve(const struct dkey *k, WORD mx, WORD my, char *dest,
+			const char **why) {
+	dest[0] = 0;
+	switch (k->what) {
+	case 'O':
+		return DT_OTHER;
+	case 'W': {
+		int r = fm_wb_drawer_at((WORD)(win->LeftEdge + mx),
+					(WORD)(win->TopEdge + my), dest, why);
+		if (r < 0)
+			return DT_WB_NO;
+		if (!r)
+			return DT_NONE; // not a Workbench window
+		break;
+	}
+	case 'T':
+		fm_tree_node_path((UWORD)k->id, dest);
+		break;
+	case 'P': {
+		// Onto a drawer (or archive) that is not one of the dragged
+		// items; anywhere else in the pane - back where they came from
+		// - nothing happens (as in Windows). The listing knows drawers
+		// (and, on enhanced systems, archives) without a disk access.
+		struct fm_entry de;
+		const struct fm_provider_ops *dp;
+		int l, kind;
+		if (k->id < 0 || fm_pane_is_selected((ULONG)k->id)
+		    || fm_pane_item_path((ULONG)k->id, dest)) {
+			dest[0] = 0;
+			return DT_NONE;
+		}
+		l = (int)strlen(dest);
+		kind = fm_pane_item_kind((ULONG)k->id);
+		if (kind < 0) { // not cached: ask the provider
+			dp = fm_provider_for_path(dest);
+			if (dp && !dp->stat(dest, &de) && de.is_dir)
+				kind = 1;
+		}
+		if (kind == 1)
+			; // a drawer: into it
+		else if ((kind == 2 || fm_provider_browsable(dest))
+			 && l < FM_MAX_PATH - 1) {
+			dest[l] = '/'; // an archive: into it
+			dest[l + 1] = 0;
+		} else {
+			dest[0] = 0; // a file: no drop target
+			return DT_NONE;
+		}
+		break;
+	}
+	default:
+		return DT_NONE;
+	}
+	if (!dest[0])
+		return DT_NONE;
+	if (fm_path_same(dest, cur_path))
+		return DT_SAME;
+	return k->what == 'W' ? DT_WB : DT_OWN;
+}
+
+// "Copy 3 items to " + dest, the destination shortened from the left so
+// the whole line fits in op_msg.
+static void drag_say(int copy, const char *dest) {
+	int n, room, l = (int)strlen(dest);
+	n = (fm_bat(op_msg, sizeof(op_msg)), fm_bs(copy ? "Copy " : "Move "));
+	n = fm_bn((LONG)drag_n);
+	n = fm_bs(drag_n == 1 ? " item to " : " items to ");
+	room = (int)sizeof(op_msg) - 1 - n;
+	if (l > room && room > 3) {
+		fm_bs("...");
+		fm_bs(dest + l - (room - 3));
+	} else
+		fm_bs(dest);
+}
+
+// Pointer and status line for the pointer at (drag_mx, drag_my) with the
+// qualifiers qual.
+static void drag_feedback(UWORD qual) {
+	struct dkey k;
+	int copy = 0;
+
+	qual &= DRAG_QUAL;
+	drag_key_at(drag_mx, drag_my, &k);
+	if (!drag_fb || k.what != drag_key.what || k.id != drag_key.id
+	    || k.w != drag_key.w) {
+		drag_key = k;
+		drag_why = "";
+		drag_kind = drag_resolve(&k, drag_mx, drag_my, drag_dest,
+					 &drag_why);
+	} else if (qual == drag_q)
+		return; // nothing changed
+	drag_q = qual;
+	switch (drag_kind) {
+	case DT_OWN:
+	case DT_WB:
+		copy = !decide_move(qual, drag_src, drag_dest);
+		drag_say(copy, drag_dest);
+		break;
+	case DT_OTHER: // that window picks the drawer: only the keys tell
+		copy = !(qual & (IEQUALIFIER_LSHIFT | IEQUALIFIER_RSHIFT))
+		       && (qual & IEQUALIFIER_CONTROL);
+		(fm_bat(op_msg, sizeof(op_msg)),
+		 fm_bs(copy ? "Copy to File Manager "
+			    : qual ? "Move to File Manager "
+				   : "Drop on File Manager "),
+		 fm_bn(drag_key.id));
+		break;
+	case DT_WB_NO:
+		(fm_bat(op_msg, sizeof(op_msg)), fm_bs("Drop: "), fm_bs(drag_why));
+		break;
+	case DT_SAME:
+		(fm_bat(op_msg, sizeof(op_msg)),
+		 fm_bs("Source and destination are the same"));
+		break;
+	default:
+		(fm_bat(op_msg, sizeof(op_msg)), fm_bn((LONG)drag_n),
+		 fm_bs(drag_n == 1 ? " item: drop on a drawer"
+				   : " items: drop on a drawer"));
+	}
+	fm_dragimg_show(win, drag_n, copy);
+	drag_fb = 1;
+	draw_status();
+}
+
+// A drag starts: what is carried, for the feedback.
+static void drag_begin(void) {
+	ULONG ix = 0;
+	struct fm_entry e;
+
+	drag_n = fm_pane_selected_count();
+	drag_src[0] = 0;
+	if (fm_pane_next_selected(&ix, &e))
+		fm_pane_item_path(ix - 1, drag_src);
+	drag_fb = 0;
+}
+
 static void drag_end_visual(void) {
 	if (dragging)
 		ReportMouse(FALSE, win); // MOUSEMOVE only while dragging
 	fm_pane_drag_cancel();
 	fm_tree_hover(FM_TREE_NO_NODE);
+	fm_dragimg_hide();
+	if (drag_fb)
+		op_msg[0] = 0; // the drag's message: the normal status returns
+	drag_fb = 0;
 	dragging = 0;
 	drag_moved = 0;
 }
 
 // One MOUSEMOVE while dragging: X marker, pane/tree auto-scroll near the
-// edges, hover box on tree nodes (the tree only, per the spec).
-static void drag_move(WORD mx, WORD my) {
+// edges, hover box on tree nodes (the tree only, per the spec), and once
+// the pointer has left the item it started on, the drag feedback.
+static void drag_move(WORD mx, WORD my, UWORD qual) {
 	int scrolled = 0;
 
 	if (mx >= pane_x) {
@@ -1574,6 +1773,12 @@ static void drag_move(WORD mx, WORD my) {
 		fm_tree_hover(FM_TREE_NO_NODE);
 	if (scrolled)
 		fm_tree_draw();
+	drag_mx = mx;
+	drag_my = my;
+	if (drag_moved) {
+		drag_feedback(qual);
+		fm_dragimg_move(win); // the picture follows the pointer
+	}
 }
 
 // Release: on a tree node, or a drawer/archive in the pane, the selection
@@ -1691,92 +1896,47 @@ static void receive_drop(WORD x, WORD y, UWORD count, const char *paths,
 }
 
 static void drag_drop(WORD mx, WORD my, UWORD qual) {
-	UWORD n;
 	static char dest[FM_MAX_PATH], first[FM_MAX_PATH];
-	WORD sx = (WORD)(win->LeftEdge + mx), sy = (WORD)(win->TopEdge + my);
-	int other = fm_ipc_window_at(sx, sy), wbr;
+	struct dkey k;
 	const char *why = "";
+	struct fm_entry e;
+	ULONG ix = 0;
+	int kind, move;
 
-	if (other) { // released over another File Manager window
-		drag_end_visual();
-		send_selection(other, sx, sy, qual);
-		return;
-	}
-	wbr = fm_wb_drawer_at(sx, sy, dest, &why);
-	if (wbr) { // released over a Workbench window
-		struct fm_entry e;
-		ULONG ix = 0;
-		drag_end_visual();
-		if (wbr < 0) {
-			fm_bat(op_msg, sizeof(op_msg));
-			fm_bs("Drop: ");
-			fm_bs(why);
-			draw_status();
-			return;
-		}
-		if (fm_path_same(dest, cur_path)) {
-			(fm_bat(op_msg, sizeof(op_msg)), fm_bs("Source and destination are the same"));
-			draw_status();
-			return;
-		}
-		if (!fm_pane_next_selected(&ix, &e)
-		    || fm_pane_item_path(ix - 1, first))
-			return;
-		{
-			int move = decide_move(qual, first, dest);
-			// Workbench shows what arrived (and, after a move, what
-			// left a drawer it may have open too)
-			notify_wb = move ? 3 : 1;
-			with_icons = 1; // Workbench shows objects by their icons
-			run_transfer(move, dest);
-			notify_wb = with_icons = 0;
-		}
-		return;
-	}
-	n = fm_tree_hit(mx, my);
-	dest[0] = 0;
-	if (n != FM_TREE_NO_NODE) { // a tree node
-		fm_tree_node_path(n, dest);
-	} else if (mx >= pane_x && fm_pane_in_area(mx, my)) {
-		// The pane: onto a drawer (or archive) that is not one of the
-		// dragged items; anywhere else in it - back where they came
-		// from - nothing happens (as in Windows).
-		LONG it = fm_pane_item_at(mx, my);
-		struct fm_entry de;
-		const struct fm_provider_ops *dp;
-		if (it >= 0 && !fm_pane_is_selected((ULONG)it)
-		    && fm_pane_item_path((ULONG)it, dest) == 0) {
-			int l = (int)strlen(dest);
-			dp = fm_provider_for_path(dest);
-			if (dp && !dp->stat(dest, &de) && de.is_dir)
-				; // a drawer: into it
-			else if (fm_provider_browsable(dest) && l < FM_MAX_PATH - 1) {
-				dest[l] = '/'; // an archive: into it
-				dest[l + 1] = 0;
-			} else
-				dest[0] = 0; // a file: no drop target
-		} else
-			dest[0] = 0;
-	}
+	drag_key_at(mx, my, &k);
+	kind = drag_resolve(&k, mx, my, dest, &why);
 	drag_end_visual();
-	if (!dest[0]) { // no drawer under the pointer: the drag is just over
+	switch (kind) {
+	case DT_OTHER: // released over another File Manager window
+		send_selection((int)k.id, (WORD)(win->LeftEdge + mx),
+			       (WORD)(win->TopEdge + my), qual);
+		return;
+	case DT_WB_NO:
+		(fm_bat(op_msg, sizeof(op_msg)), fm_bs("Drop: "), fm_bs(why));
 		draw_status();
 		return;
-	}
-	if (fm_path_same(dest, cur_path)) {
+	case DT_SAME:
 		(fm_bat(op_msg, sizeof(op_msg)),
 		 fm_bs("Source and destination are the same"));
 		draw_status();
 		return;
+	case DT_NONE: // nothing to drop on there: the drag is just over
+		draw_status();
+		return;
 	}
-	{ // copy or move by the same rules as drops from other windows
-		ULONG ix = 0;
-		struct fm_entry e;
-		if (!fm_pane_next_selected(&ix, &e)
-		    || fm_pane_item_path(ix - 1, first))
-			return;
-		run_transfer(decide_move(qual, first, dest), dest);
-	}
+	if (!fm_pane_next_selected(&ix, &e) || fm_pane_item_path(ix - 1, first))
+		return;
+	// copy or move by the same rules as drops from other windows
+	move = decide_move(qual, first, dest);
+	if (kind == DT_WB) { // released over a Workbench drawer window
+		// Workbench shows what arrived (and, after a move, what left a
+		// drawer it may have open too)
+		notify_wb = move ? 3 : 1;
+		with_icons = 1; // Workbench shows objects by their icons
+		run_transfer(move, dest);
+		notify_wb = with_icons = 0;
+	} else
+		run_transfer(move, dest);
 }
 
 // ---- destination picking (copy/move) -----------------------------------------
@@ -2996,6 +3156,20 @@ static int handle_menupick(UWORD code) {
 }
 
 static int handle_rawkey(UWORD code, UWORD qual) {
+	if (dragging) { // Shift/Ctrl pressed or released: copy or move?
+		UWORD k = (UWORD)(code & ~RAWKEY_UP), bit;
+		bit = k == 0x60   ? IEQUALIFIER_LSHIFT
+		      : k == 0x61 ? IEQUALIFIER_RSHIFT
+		      : k == 0x63 ? IEQUALIFIER_CONTROL
+				  : 0;
+		if (bit) {
+			// the event's qualifier may not include its own key yet
+			qual = (UWORD)(code & RAWKEY_UP ? qual & ~bit : qual | bit);
+			if (drag_moved)
+				drag_feedback(qual);
+			return 0;
+		}
+	}
 	if (code & RAWKEY_UP)
 		return 0;
 	if (dragging) { // Esc (or any key) cancels a drag in progress
@@ -3269,6 +3443,7 @@ int fm_ui_run(void) {
 					if (fm_pane_drag_start(mx, my)) {
 						dragging = 1;
 						drag_moved = 0;
+						drag_begin();
 						// Intuition sends MOUSEMOVE only when asked.
 						ReportMouse(TRUE, win);
 						break;
@@ -3340,7 +3515,7 @@ int fm_ui_run(void) {
 				} else if (splitting && cls == IDCMP_MOUSEMOVE)
 					split_move(mx);
 				else if (dragging && cls == IDCMP_MOUSEMOVE)
-					drag_move(mx, my);
+					drag_move(mx, my, qual);
 				else if (!fm_tree_gadget(cls, addr))
 					fm_pane_gadget(cls, addr);
 				break;
@@ -3400,6 +3575,7 @@ int fm_ui_run(void) {
 	fm_assoc_shutdown();
 	fm_prefs_flush(); // folder views and the divider, if they changed
 	fm_busy_free();
+	fm_dragimg_free();
 	fm_volwatch_close();
 	fm_wb_close();
 	fm_ipc_close();

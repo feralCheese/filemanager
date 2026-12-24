@@ -32,6 +32,11 @@ int fm_wb_next_drop(WORD *x, WORD *y, UWORD *count, const char **paths,
 // it is no Workbench window.
 int fm_wb_drawer_at(WORD sx, WORD sy, char *out, const char **why);
 
+// The window at screen point (sx, sy), 0 for none: a cheap test (no
+// Workbench call) for whether fm_wb_drawer_at needs asking again while a
+// drag moves (change drag-feedback). Only compared, never used.
+APTR fm_wb_window_at(WORD sx, WORD sy);
+
 // Tell Workbench that path was added (1) or removed (0).
 void fm_wb_notify(const char *path, int added);
 

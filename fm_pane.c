@@ -984,6 +984,13 @@ int fm_pane_in_results(void) {
 	return results_mode;
 }
 
+int fm_pane_item_kind(ULONG index) {
+	const struct pentry *p = entry_at(index);
+	if (!p)
+		return -1;
+	return p->is_dir ? 1 : (p->flags & PF_ARCHIVE) ? 2 : 0;
+}
+
 int fm_pane_item_path(ULONG index, char *out) {
 	const struct pentry *p = entry_at(index);
 	if (!p)

@@ -169,6 +169,19 @@ static int title_is(const char *title, const char *name) {
 	return !*name && (!*title || *title == ' ');
 }
 
+APTR fm_wb_window_at(WORD sx, WORD sy) {
+	struct Layer *l;
+	APTR w;
+
+	if (!LayersBase || !mywin)
+		return 0;
+	Forbid();
+	l = WhichLayer(&mywin->WScreen->LayerInfo, sx, sy);
+	w = l ? (APTR)l->Window : 0;
+	Permit();
+	return w;
+}
+
 int fm_wb_drawer_at(WORD sx, WORD sy, char *out, const char **why) {
 	static char name[FM_MAX_NAME];
 	struct Layer *l;
