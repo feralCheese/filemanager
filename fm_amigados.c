@@ -404,4 +404,5 @@ const struct fm_provider_ops fm_amigados_ops = {
 	.set_prot = fm_ados_set_prot,
 	.volinfo = fm_ados_volinfo,
 	.roots = fm_ados_roots, // mounted volumes from the DosList
+	.drive_kind = fm_doslist_drive_kind, // from the drive's device node
 };

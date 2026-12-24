@@ -17,6 +17,7 @@
 #include <string.h>
 #include <proto/dos.h>
 #include <dos/dosextens.h>
+#include <dos/filehandler.h>
 #include <inline/dos.h>
 #include <inline/exec.h>
 
@@ -208,3 +209,205 @@ int fm_doslist_volumes(char name[][FM_MAX_NAME], char dev[][FM_DEV_NAME],
 	return count;
 }
 
+
+// ---- drive kinds (change drive-icons) ----------------------------------------
+// A device node's dn_Startup is usually a FileSysStartupMsg (device driver,
+// unit, DosEnvec with the DosType), but some handlers keep a number or a
+// string there: every pointer is checked before it is followed (RAM that
+// exec knows, or ROM, where built-in names may live) and the message must
+// look sane. Names are matched without case; the tables are the place to
+// add a newly seen driver or file system.
+
+struct drive_info {
+	char name[FM_DEV_NAME]; // the drive, "DF0"
+	char dev[32];           // device driver, "trackdisk.device", or ""
+	ULONG unit;
+	ULONG dostype;          // 0 when not known
+	char handler[32];       // handler file, "L:CDFileSystem", or ""
+};
+
+static int lc(int c) {
+	return c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c;
+}
+
+static int same_ci(const char *a, const char *b) {
+	while (*a && lc(*a) == lc(*b)) {
+		a++;
+		b++;
+	}
+	return !*a && !*b;
+}
+
+static int has_ci(const char *hay, const char *needle) {
+	for (; *hay; hay++) {
+		int i = 0;
+		while (needle[i] && lc(hay[i]) == lc(needle[i]))
+			i++;
+		if (!needle[i])
+			return 1;
+	}
+	return 0;
+}
+
+static int readable(ULONG a) {
+	if (!a || (a & 1))
+		return 0;
+	if (a >= 0xE00000UL && a < 0x1000000UL) // ROM (and extended ROM)
+		return 1;
+	return TypeOfMem((APTR)a) != 0;
+}
+
+// A BSTR into out if it is readable, 1..max-1 printable characters.
+static int bstr_ok(BPTR b, char *out, int max) {
+	const UBYTE *p = (const UBYTE *)addr_of(b);
+	int len, i;
+	out[0] = 0;
+	if (!readable((ULONG)p))
+		return 0;
+	len = p[0];
+	if (len > 1 && p[len] == 0) // C-built BSTRs often count their NUL
+		len--;
+	if (len < 1 || len > max - 1)
+		return 0;
+	for (i = 0; i < len; i++) {
+		if (p[1 + i] < 32 || p[1 + i] > 126)
+			return 0;
+		out[i] = (char)p[1 + i];
+	}
+	out[len] = 0;
+	return 1;
+}
+
+// Called under Forbid with a device node.
+static void drive_info_of(struct DosList *d, struct drive_info *di) {
+	struct DeviceNode *dn = (struct DeviceNode *)d;
+	ULONG st = (ULONG)dn->dn_Startup;
+
+	di->dev[0] = di->handler[0] = 0;
+	di->unit = di->dostype = 0;
+	copy_bstr(d->dol_Name, di->name, FM_DEV_NAME);
+	bstr_ok(dn->dn_Handler, di->handler, (int)sizeof(di->handler));
+	if (st > 0x400 && readable(st << 2)) { // not a small number
+		struct FileSysStartupMsg *fs =
+			(struct FileSysStartupMsg *)addr_of((BPTR)st);
+		if (bstr_ok(fs->fssm_Device, di->dev, (int)sizeof(di->dev))) {
+			ULONG *env = (ULONG *)addr_of(fs->fssm_Environ);
+			di->unit = fs->fssm_Unit;
+			if (readable((ULONG)env) && env[DE_TABLESIZE] >= DE_DOSTYPE
+			    && env[DE_TABLESIZE] < 64)
+				di->dostype = env[DE_DOSTYPE];
+		} else
+			di->dev[0] = 0; // a string or a number, not a message
+	}
+}
+
+static const char *const floppy_devs[] = {
+	"trackdisk.device", "mfm.device", "diskspare.device", 0
+};
+static const char *const cd_devs[] = { "cd.device", "cdtv.device", 0 };
+// Network file systems, and emulators' host folders: WinUAE, FS-UAE and
+// Amiberry mount them with the "uaefs" handler (hardfiles have none).
+static const char *const net_handlers[] = {
+	"uaefs", "smbfs", "smb-handler", "nfs", "ftp", "netfs", "samba", 0
+};
+
+static int in_list(const char *s, const char *const *list, int sub) {
+	int i;
+	for (i = 0; list[i]; i++)
+		if (sub ? has_ci(s, list[i]) : same_ci(s, list[i]))
+			return 1;
+	return 0;
+}
+
+static int classify(const struct drive_info *di) {
+	ULONG t3 = di->dostype >> 8;
+	if (same_ci(di->name, "RAM") || same_ci(di->dev, "ramdrive.device"))
+		return FM_DRIVE_RAM;
+	if (in_list(di->dev, floppy_devs, 0))
+		return FM_DRIVE_FLOPPY;
+	if (!di->dev[0] && (di->name[0] == 'D' || di->name[0] == 'd')
+	    && (di->name[1] == 'F' || di->name[1] == 'f')
+	    && di->name[2] >= '0' && di->name[2] <= '3' && !di->name[3])
+		return FM_DRIVE_FLOPPY;
+	if (t3 == 0x434430UL /* CD0x */ || t3 == 0x434446UL /* CDFx */
+	    || t3 == 0x554446UL /* UDFx */ || has_ci(di->handler, "cd")
+	    || in_list(di->dev, cd_devs, 0))
+		return FM_DRIVE_CD;
+	if (in_list(di->handler, net_handlers, 1))
+		return FM_DRIVE_NET;
+	return FM_DRIVE_HD;
+}
+
+int fm_doslist_drive_kind(const char *dev) {
+	struct drive_info di;
+	BPTR p;
+	int guard = 0, kind = -1;
+
+	if (!DOSBase || !dev || !dev[0])
+		return FM_DRIVE_HD;
+	Forbid();
+	if (fm_doslist_find()) {
+		p = (BPTR)(head_addr >> 2);
+		while (p && guard++ < DOSLIST_MAX_NODES && kind < 0) {
+			struct DosList *d = (struct DosList *)addr_of(p);
+			char nm[FM_DEV_NAME];
+			if (d->dol_Type == FM_DOSL_DEVICE
+			    && copy_bstr(d->dol_Name, nm, FM_DEV_NAME) > 0
+			    && same_ci(nm, dev)) {
+				drive_info_of(d, &di);
+				kind = classify(&di);
+			}
+			p = d->dol_Next;
+		}
+	}
+	Permit();
+	return kind < 0 ? FM_DRIVE_HD : kind;
+}
+
+#ifdef FM_REPORT
+static void con_hex(BPTR out, ULONG v) {
+	char h[9];
+	int i;
+	for (i = 7; i >= 0; i--, v >>= 4)
+		h[i] = "0123456789ABCDEF"[v & 15];
+	h[8] = 0;
+	con_str(out, h);
+}
+
+void fm_doslist_report_drives(void) {
+	static struct drive_info di[24];
+	static const char *const kn[] = { "hd", "floppy", "ram", "cd", "net" };
+	BPTR p, out;
+	int n = 0, i, guard = 0;
+
+	if (!DOSBase || !(out = Output()))
+		return;
+	Forbid(); // collect first: no Write() under Forbid
+	if (fm_doslist_find()) {
+		p = (BPTR)(head_addr >> 2);
+		while (p && guard++ < DOSLIST_MAX_NODES && n < 24) {
+			struct DosList *d = (struct DosList *)addr_of(p);
+			if (d->dol_Type == FM_DOSL_DEVICE)
+				drive_info_of(d, &di[n++]);
+			p = d->dol_Next;
+		}
+	}
+	Permit();
+	for (i = 0; i < n; i++) {
+		con_str(out, "drive ");
+		con_str(out, di[i].name);
+		con_str(out, ": ");
+		con_str(out, kn[classify(&di[i])]);
+		con_str(out, " dev=");
+		con_str(out, di[i].dev[0] ? di[i].dev : "-");
+		con_str(out, " type=");
+		con_hex(out, di[i].dostype);
+		con_str(out, " hnd=");
+		con_str(out, di[i].handler[0] ? di[i].handler : "-");
+		con_str(out, "\n");
+	}
+}
+#else
+void fm_doslist_report_drives(void) {
+}
+#endif

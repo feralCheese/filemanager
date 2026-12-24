@@ -68,6 +68,14 @@ int fm_provider_roots(char name[][FM_MAX_NAME], char dev[][FM_MAX_DEV],
 	return n;
 }
 
+int fm_provider_drive_kind(const char *dev) {
+	int i;
+	for (i = 0; i < provider_count; i++)
+		if (providers[i]->drive_kind)
+			return providers[i]->drive_kind(dev);
+	return FM_DRIVE_HD;
+}
+
 const struct fm_provider_ops *fm_provider_archiver(int k) {
 	int i;
 	for (i = 0; i < provider_count; i++)

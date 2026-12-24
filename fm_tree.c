@@ -31,6 +31,20 @@ struct tnode {
 	UBYTE depth, flags;
 };
 
+// Volumes' drive kinds (FM_DRIVE_*, change drive-icons), beside the nodes
+// rather than in them: only the root's children need one, and a byte per
+// node would cost the baseline tree nodes. Set by load_volumes.
+static struct { UWORD node; UBYTE kind; } vol_kind[MAX_VOLUMES];
+static int nvol_kind;
+
+static int drive_of(UWORD n) {
+	int i;
+	for (i = 0; i < nvol_kind; i++)
+		if (vol_kind[i].node == n)
+			return vol_kind[i].kind;
+	return FM_DRIVE_HD;
+}
+
 static struct tnode *nodes;  // carved from FM_POOL_TREE
 static UWORD *visible;       // flattened rows, rebuilt on each change
 static UWORD nmax, nused, free_head, nvisible;
@@ -336,6 +350,7 @@ static void load_volumes(void) {
 
 	vol_changed = 0;
 	vol_added[0] = vol_removed[0] = 0;
+	nvol_kind = 0;
 	for (c = nodes[0].child; c != NONE; c = nodes[c].next)
 		nodes[c].flags &= ~TN_SEEN;
 	for (i = 0; i < n; i++) {
@@ -351,6 +366,13 @@ static void load_volumes(void) {
 		if (c == NONE)
 			break;
 		nodes[c].flags |= TN_SEEN | TN_VOLUME;
+		// From the drive's device node, once per volume list (memory
+		// only, no disk access).
+		if (nvol_kind < MAX_VOLUMES) {
+			vol_kind[nvol_kind].node = c;
+			vol_kind[nvol_kind++].kind =
+				(UBYTE)fm_provider_drive_kind(vdev[i]);
+		}
 		{
 			int k, same = 1;
 			for (k = 0; k < FM_MAX_DEV && same; k++)
@@ -546,7 +568,8 @@ static void draw_expander(WORD x, WORD ym, int open, UBYTE pen) {
 	}
 }
 
-// kind: 0 computer, 1 floppy, 2 hard disk, 3 RAM disk, 4 drawer, 5 archive
+// kind: 0 computer, 1 floppy, 2 hard disk, 3 RAM disk, 4 drawer, 5 archive,
+// 6 CD/DVD, 7 network or host drive
 static void draw_ticon(WORD x, WORD y, WORD h, int kind, UBYTE fg, int sel) {
 	WORD b = (WORD)(y + h - 1), r = (WORD)(x + TICON_W - 1), t;
 	int fill = tree_colour() && !sel;
@@ -603,6 +626,37 @@ static void draw_ticon(WORD x, WORD y, WORD h, int kind, UBYTE fg, int sel) {
 				Draw(rp, t, (WORD)(b - 1));
 			}
 		}
+		break;
+	case 6: { // CD/DVD: a disc with its hole (hires pixels are tall:
+		  // 12 wide by one text line reads as a circle)
+		WORD cx = (WORD)(x + 6), cy = (WORD)(y + h / 2);
+		WORD ry = (WORD)((h - 1) / 2);
+		SetAPen(rp, fg);
+		DrawEllipse(rp, cx, cy, 5, ry);
+		if (fill && ry > 2) {
+			SetAPen(rp, PEN_ACCENT);
+			DrawEllipse(rp, cx, cy, 3, (WORD)(ry - 2));
+			SetAPen(rp, fg);
+		}
+		RectFill(rp, cx, cy, cx, cy);
+		break;
+	}
+	case 7: // network or host drive: a drive on a cable
+		if (fill) {
+			SetAPen(rp, PEN_DARK);
+			RectFill(rp, (WORD)(x + 1), y, (WORD)(r - 1), (WORD)(b - 3));
+		}
+		SetAPen(rp, fg);
+		tbox((WORD)(x + 1), y, (WORD)(r - 1), (WORD)(b - 3));
+		if (fill) // the drive's light, as on the hard disk
+			SetAPen(rp, PEN_ACCENT);
+		RectFill(rp, (WORD)(r - 4), (WORD)(b - 5), (WORD)(r - 3),
+			 (WORD)(b - 5));
+		SetAPen(rp, fg);
+		Move(rp, (WORD)(x + 6), (WORD)(b - 2));
+		Draw(rp, (WORD)(x + 6), b);
+		Move(rp, x, b);
+		Draw(rp, r, b);
 		break;
 	case 5: // archive: a parcel with a zip
 		if (fill) {
@@ -687,11 +741,14 @@ static void draw_row(int row, UWORD n) {
 		return;
 	if (n == 0)
 		kind = 0;
-	else if (nodes[n].flags & TN_VOLUME)
-		kind = (nodes[n].dev[0] == 'D' && nodes[n].dev[1] == 'F') ? 1
-		       : (nodes[n].dev[0] == 'R' && nodes[n].dev[1] == 'A'
-			  && nodes[n].dev[2] == 'M') ? 3 : 2;
-	else if (nodes[n].flags & TN_ARCHIVE)
+	else if (nodes[n].flags & TN_VOLUME) {
+		int d = drive_of(n);
+		kind = d == FM_DRIVE_FLOPPY ? 1
+		       : d == FM_DRIVE_RAM  ? 3
+		       : d == FM_DRIVE_CD   ? 6
+		       : d == FM_DRIVE_NET  ? 7
+					    : 2;
+	} else if (nodes[n].flags & TN_ARCHIVE)
 		kind = 5;
 	else
 		kind = 4;

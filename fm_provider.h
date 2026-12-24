@@ -167,6 +167,17 @@ struct fm_provider_ops {
 	// drive or device serving it ("DF0"), or "". Returns the count or
 	// FM_ERR_*.
 	int (*roots)(char name[][FM_MAX_NAME], char dev[][FM_MAX_DEV], int max);
+
+	// Optional (may be NULL): what kind of drive dev (a roots() dev[]
+	// entry, "DF0") is - FM_DRIVE_* - from what the drive reports, not
+	// its name; no disk is read (change drive-icons).
+	int (*drive_kind)(const char *dev);
+};
+
+// Drive kinds for volume icons (change drive-icons). Unknown drives are
+// FM_DRIVE_HD.
+enum fm_drive_kind {
+	FM_DRIVE_HD, FM_DRIVE_FLOPPY, FM_DRIVE_RAM, FM_DRIVE_CD, FM_DRIVE_NET
 };
 
 // --- Registry: locations are routed to providers by their claims() score;
@@ -185,6 +196,10 @@ int fm_provider_list(const struct fm_provider_ops **out, int max);
 // as a directory-like location. The UI uses this to treat such files like
 // drawers without knowing any format.
 int fm_provider_browsable(const char *path);
+
+// The kind of drive dev is (FM_DRIVE_*), from the first provider that
+// knows; FM_DRIVE_HD when none does.
+int fm_provider_drive_kind(const char *dev);
 
 // All providers' roots (see roots()), in registration order; returns the
 // count (at most max).

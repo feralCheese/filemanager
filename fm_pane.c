@@ -66,6 +66,11 @@ struct pentry {
 // pentry.flags: bits 0-2 are scratch while sorting (selection, cursor,
 // anchor); bit 7 lasts: some provider browses this file (an archive).
 #define PF_ARCHIVE 0x80
+// Bits 3-5 last too: at the computer root, a volume's drive kind + 1
+// (FM_DRIVE_*; 0 = not a volume), for its icon (change drive-icons).
+#define PF_DRIVE_SHIFT 3
+#define PF_DRIVE (7 << PF_DRIVE_SHIFT)
+#define PF_KEEP (PF_ARCHIVE | PF_DRIVE)
 #define DIRPOOL_SIZE 2048
 
 // Search results (task 5.2): entries from many directories; each relative
@@ -261,7 +266,12 @@ static void list_volumes(void) {
 		}
 		e.name[l++] = ':';
 		e.name[l] = 0;
-		store(count++, &e);
+		store(count, &e);
+		if (count >= cache_base && count - cache_base < cap)
+			cache[count - cache_base].flags |= (UBYTE)(
+				(fm_provider_drive_kind(vdev[i]) + 1)
+				<< PF_DRIVE_SHIFT);
+		count++;
 	}
 }
 
@@ -360,7 +370,7 @@ static void apply_sort(void) {
 	sort_skipped = 0;
 	// Carry selection/cursor/anchor in the entries through the sort.
 	for (i = 0; i < count; i++)
-		cache[i].flags = (UBYTE)((cache[i].flags & PF_ARCHIVE)
+		cache[i].flags = (UBYTE)((cache[i].flags & PF_KEEP)
 					 | is_sel(i) | (i == cursor ? 2 : 0)
 					 | (i == anchor ? 4 : 0));
 	for (gap = (UWORD)(n / 2); gap > 0; gap /= 2) { // Shell sort
@@ -383,7 +393,7 @@ static void apply_sort(void) {
 			cursor = i;
 		if (cache[i].flags & 4)
 			anchor = i;
-		cache[i].flags &= PF_ARCHIVE;
+		cache[i].flags &= PF_KEEP;
 	}
 	drawn_valid = 0;
 }
@@ -465,6 +475,82 @@ static void draw_drawer_icon(WORD x, WORD y) {
 	box((WORD)(x + 3), (WORD)(y + 5), (WORD)(r - 3), (WORD)(b - 2)); // drawer front
 	SetAPen(rp, colour_icons() ? PEN_LIGHT : line);  // handle
 	RectFill(rp, (WORD)(x + 10), (WORD)(y + 7), (WORD)(x + 17), (WORD)(y + 8));
+}
+
+// Volumes at the computer root, by drive kind (change drive-icons): the
+// tree's pictures at the pane's icon size (28 x ICON_H).
+static void draw_volume_icon(WORD x, WORD y, int kind) {
+	WORD r = (WORD)(x + 27), b = (WORD)(y + ICON_H - 1), t;
+	WORD cx = (WORD)(x + 14), cy = (WORD)(y + ICON_H / 2);
+	int col = colour_icons();
+	UBYTE line = col ? PEN_DARK : PEN_TEXT;
+
+	switch (kind) {
+	case FM_DRIVE_FLOPPY: // a disk with its shutter and label
+		x = (WORD)(x + 4);
+		r = (WORD)(r - 4);
+		if (col) {
+			SetAPen(rp, PEN_DARK);
+			RectFill(rp, x, y, r, b);
+		}
+		SetAPen(rp, line);
+		box(x, y, r, b);
+		SetAPen(rp, col ? PEN_LIGHT : line);
+		RectFill(rp, (WORD)(x + 6), (WORD)(y + 1), (WORD)(r - 6),
+			 (WORD)(y + 4));
+		box((WORD)(x + 3), (WORD)(b - 5), (WORD)(r - 3), (WORD)(b - 1));
+		break;
+	case FM_DRIVE_RAM: // a chip with legs
+		if (col) {
+			SetAPen(rp, PEN_DARK);
+			RectFill(rp, (WORD)(x + 3), (WORD)(y + 3), (WORD)(r - 3),
+				 (WORD)(b - 3));
+		}
+		SetAPen(rp, line);
+		box((WORD)(x + 3), (WORD)(y + 3), (WORD)(r - 3), (WORD)(b - 3));
+		for (t = (WORD)(x + 5); t < r - 4; t = (WORD)(t + 4)) {
+			RectFill(rp, t, (WORD)(y + 1), (WORD)(t + 1), (WORD)(y + 2));
+			RectFill(rp, t, (WORD)(b - 2), (WORD)(t + 1), (WORD)(b - 1));
+		}
+		break;
+	case FM_DRIVE_CD: // a disc with its hole
+		SetAPen(rp, line);
+		DrawEllipse(rp, cx, cy, 13, (WORD)(ICON_H / 2 - 1));
+		SetAPen(rp, col ? PEN_ACCENT : line);
+		DrawEllipse(rp, cx, cy, 9, (WORD)(ICON_H / 2 - 3));
+		SetAPen(rp, line);
+		DrawEllipse(rp, cx, cy, 3, 1);
+		break;
+	case FM_DRIVE_NET: // a drive on a cable
+		if (col) {
+			SetAPen(rp, PEN_DARK);
+			RectFill(rp, (WORD)(x + 2), y, (WORD)(r - 2), (WORD)(b - 5));
+		}
+		SetAPen(rp, line);
+		box((WORD)(x + 2), y, (WORD)(r - 2), (WORD)(b - 5));
+		SetAPen(rp, col ? PEN_ACCENT : line);
+		RectFill(rp, (WORD)(r - 6), (WORD)(b - 7), (WORD)(r - 5),
+			 (WORD)(b - 7));
+		SetAPen(rp, line);
+		Move(rp, cx, (WORD)(b - 4));
+		Draw(rp, cx, b);
+		Move(rp, x, b);
+		Draw(rp, r, b);
+		break;
+	default: // hard disk: a flat box with a light
+		if (col) {
+			SetAPen(rp, PEN_DARK);
+			RectFill(rp, x, (WORD)(y + 3), r, (WORD)(b - 1));
+		}
+		SetAPen(rp, line);
+		box(x, (WORD)(y + 3), r, (WORD)(b - 1));
+		Move(rp, (WORD)(x + 2), (WORD)(b - 4));
+		Draw(rp, (WORD)(r - 8), (WORD)(b - 4));
+		SetAPen(rp, col ? PEN_ACCENT : line);
+		RectFill(rp, (WORD)(r - 5), (WORD)(b - 4), (WORD)(r - 3),
+			 (WORD)(b - 4));
+		break;
+	}
 }
 
 // Enhanced systems (KS2.0+ with memory to spare): typed icons drawn from
@@ -688,7 +774,10 @@ static void draw_item(ULONG index) {
 		// marker is on or was on, so taking it off leaves nothing.
 		if (marked || was == 0xFF || (was & 4))
 			clear_rect(x, y, cw, ch);
-		if (p->is_dir)
+		if (p->is_dir && (p->flags & PF_DRIVE))
+			draw_volume_icon(ix, (WORD)(y + 1),
+					 ((p->flags & PF_DRIVE) >> PF_DRIVE_SHIFT) - 1);
+		else if (p->is_dir)
 			draw_drawer_icon(ix, (WORD)(y + 1));
 		else if (!fm_sys_info()->enhanced)
 			draw_file_icon((WORD)(ix + 4), (WORD)(y + 1));

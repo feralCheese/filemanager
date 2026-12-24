@@ -345,6 +345,7 @@ static int fm_main(void) {
 	// Task 2.1: the mounted volumes from the AmigaDOS device list, as the
 	// tree shows them under the computer root.
 	fm_doslist_report_console();
+	fm_doslist_report_drives();
 #endif
 #if FM_SELFTEST
 	// Provider self-tests printed to the CLI (need RAM:, see fm_selftest.c):

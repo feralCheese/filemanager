@@ -39,3 +39,13 @@ void fm_doslist_report_console(void);
 // count, or a negative FM_ERR_* on failure.
 int fm_doslist_volumes(char name[][FM_MAX_NAME], char dev[][FM_DEV_NAME],
 		       int max);
+
+// What kind of drive dev ("DF0", "DH0", no ':') is, FM_DRIVE_*, from its
+// device node: the device driver and DosType in its startup message, its
+// handler's name, and only last its name. Reads no disk; unknown drives
+// are FM_DRIVE_HD (change drive-icons).
+int fm_doslist_drive_kind(const char *dev);
+
+// Test builds (FM_REPORT): one line per device node with what it reports
+// (device, unit, DosType, handler) and the kind chosen.
+void fm_doslist_report_drives(void);
