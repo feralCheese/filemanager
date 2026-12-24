@@ -992,6 +992,37 @@ static int relisting;
 
 static void open_listing(const char *p, int keep);
 static void set_sel(ULONG i, int on);
+static void show_cursor(void);
+static void clear_sel(void);
+
+// An entry to select once the listing is in (a typed path to a file,
+// change address-toolbar).
+static char want_sel[FM_MAX_NAME];
+
+void fm_pane_select_when_loaded(const char *name) {
+	int i;
+	for (i = 0; i < FM_MAX_NAME - 1 && name[i]; i++)
+		want_sel[i] = name[i];
+	want_sel[i] = 0;
+}
+
+// Called when the listing is complete: select want_sel if it is there.
+static void select_wanted(void) {
+	ULONG i;
+	if (!want_sel[0])
+		return;
+	for (i = 0; i < count; i++) {
+		const struct pentry *e = entry_at(i);
+		if (e && fm_name_cmp(e->name, want_sel) == 0) {
+			clear_sel();
+			set_sel(i, 1);
+			cursor = anchor = i;
+			show_cursor();
+			break;
+		}
+	}
+	want_sel[0] = 0;
+}
 
 void fm_pane_open(const char *p) {
 	relisting = 0;
@@ -1203,6 +1234,7 @@ int fm_pane_step(void) {
 			// A fresh listing starts at the top: the cursor otherwise
 			// rode along with whatever entry happened to be read first.
 			cursor = anchor = 0;
+		select_wanted();
 		// Sorted: the order changed, repaint it all. In disk order the
 		// cells shown are already right: repaint only those whose state
 		// changed (the cursor), instead of the whole pane once more.

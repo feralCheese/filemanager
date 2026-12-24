@@ -28,6 +28,11 @@ int fm_prefs_set_computer_name(const char *name);
 UWORD fm_prefs_split(void);
 void fm_prefs_set_split(UWORD permille);
 
+// The address toolbar shown (1, the default) or switched off (change
+// address-toolbar). Saved by fm_prefs_flush().
+int fm_prefs_toolbar(void);
+void fm_prefs_set_toolbar(int on);
+
 // Per-folder view: view 0 icons / 1 list / 2 details, sort 0 none / 1 name
 // / 2 size / 3 date / 4 type, rev and dirs 0/1. get returns 1 when the
 // folder has a saved view. set remembers it (most recent first); saved by

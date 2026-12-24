@@ -5,6 +5,16 @@
 
 #include <exec/types.h>
 #include <intuition/intuition.h>
+#include <intuition/sghooks.h>
+#include <utility/hooks.h>
+
+// Esc in a string gadget (change address-toolbar): on 2.0+ the gadget
+// ends with GADGETUP Code FM_ESC_CODE; on 1.3 the character itself is
+// typed into the buffer. fm_string_esc sets the 2.0+ hook up on g (the
+// caller keeps sx, hook and work, FM-sized, as long as the gadget lives).
+#define FM_ESC_CODE 0x1B
+void fm_string_esc(struct Gadget *g, struct StringInfo *si,
+		   struct StringExtend *sx, struct Hook *hook, UBYTE *work);
 
 // Ask for a name. buf holds the initial text and receives the result
 // (max bytes including the NUL). Return in the text field or OK accepts,

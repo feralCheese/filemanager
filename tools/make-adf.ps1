@@ -4,9 +4,10 @@
 #                                      (KS1.3) + filemanager-k3x.adf (KS3.x)
 #   .\tools\make-adf.ps1 -Cpu 68030    out\030\, filemanager-030.adf (KS1.3)
 #   .\tools\make-adf.ps1 -Cpu 68060    out\060\, filemanager-060.adf (KS3.x)
-#   .\tools\make-adf.ps1 -Cpu all      all of the above, plus
-#                                      filemanager-uat.adf (every build on
-#                                      one floppy, for real hardware)
+#   .\tools\make-adf.ps1 -Cpu all      all of the above, plus two UAT
+#                                      floppies for real hardware:
+#                                      filemanager-uat.adf (68000) and
+#                                      filemanager-uat-accel.adf (030+060)
 #   ... -Report    test build: prints the volume list at startup and the
 #                  pool/memory reports at exit (DEFS=-DFM_REPORT; t71/t73
 #                  need it). Without it the program is silent on the CLI.
@@ -81,32 +82,38 @@ try {
             Write-Host "OK: $($v.name) updated ($c)"
         }
     }
-    # -Cpu all: one more floppy with every build, for tests on real
-    # hardware. It boots the 68000 build (runs anywhere; a 1.3 boot disk
-    # has no If/FailAt to choose by CPU); the others run from the CLI as
-    # filemanager030 / filemanager060. README.txt (tools\uat-readme.txt)
-    # says which is which.
+    # -Cpu all: two more floppies with every build, for tests on real
+    # hardware (the -Ofast 030/060 builds are too big to share one disk
+    # with the 68000 build):
+    #   filemanager-uat.adf        boots the 68000 build (runs anywhere; a
+    #                              1.3 boot disk has no If/FailAt to choose
+    #                              by CPU)
+    #   filemanager-uat-accel.adf  boots the 68020/030 build; the 040/060
+    #                              build runs from the CLI as filemanager060
+    # Each has a README.txt (tools\uat-readme.txt, tools\uat-accel-readme.txt)
+    # saying which is which, and the small test archives.
     if ($Cpu -eq 'all') {
-        $uat = 'filemanager-uat.adf'
-        $stage = "$root\obj\adf-filemanager-uat"
-        if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
-        New-Item -ItemType Directory -Force $stage | Out-Null
-        foreach ($d in @($data, $k3x)) { if (Test-Path $d) { Copy-Item -Recurse -Force "$d\*" $stage } }
-        # Three builds leave no room for all the test archives: only the
-        # small samples (under 3K) go on this disk; the emulator floppies
-        # keep the full sets.
-        Get-ChildItem -Recurse -File "$stage\ZipTest", "$stage\LhaTest" -ErrorAction SilentlyContinue |
-            Where-Object { $_.Length -ge 3000 } | Remove-Item -Force
-        Copy-Item "$root\out\030\filemanager.exe" "$stage\filemanager030"
-        Copy-Item "$root\out\060\filemanager.exe" "$stage\filemanager060"
-        $txt = (Get-Content -Raw "$root\tools\uat-readme.txt") -replace "`r`n", "`n"
-        [IO.File]::WriteAllText("$stage\README.txt", $txt, [Text.Encoding]::ASCII)
-        $log = & "$ext\exe2adf.exe" -i "$root\out\filemanager.exe" `
-            -a "$winuae\$uat" -l "FILEMANAGER" -k -d $stage 2>&1 | Out-String
-        Write-Host $log
-        # exe2adf reports a full disk as "[ERROR] no free space" but exits 0.
-        if ($LASTEXITCODE -ne 0 -or $log -match '\[ERROR\]') { throw "exe2adf ($uat) failed - does everything fit?" }
-        Write-Host "OK: $uat updated (68000 boot + 030 + 060)"
+        function Make-Uat([string]$name, [string]$boot, [string]$readme, [hashtable]$extra, [string]$what) {
+            $stage = "$root\obj\adf-" + [IO.Path]::GetFileNameWithoutExtension($name)
+            if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+            New-Item -ItemType Directory -Force $stage | Out-Null
+            foreach ($d in @($data, $k3x)) { if (Test-Path $d) { Copy-Item -Recurse -Force "$d\*" $stage } }
+            # Only the small samples (under 3K) go on these disks; the
+            # emulator floppies keep the full sets.
+            Get-ChildItem -Recurse -File "$stage\ZipTest", "$stage\LhaTest" -ErrorAction SilentlyContinue |
+                Where-Object { $_.Length -ge 3000 } | Remove-Item -Force
+            foreach ($k in $extra.Keys) { Copy-Item $extra[$k] "$stage\$k" }
+            $txt = (Get-Content -Raw "$root\tools\$readme") -replace "`r`n", "`n"
+            [IO.File]::WriteAllText("$stage\README.txt", $txt, [Text.Encoding]::ASCII)
+            $log = & "$ext\exe2adf.exe" -i $boot -a "$winuae\$name" -l "FILEMANAGER" -k -d $stage 2>&1 | Out-String
+            Write-Host $log
+            # exe2adf reports a full disk as "[ERROR] no free space" but exits 0.
+            if ($LASTEXITCODE -ne 0 -or $log -match '\[ERROR\]') { throw "exe2adf ($name) failed - does everything fit?" }
+            Write-Host "OK: $name updated ($what)"
+        }
+        Make-Uat 'filemanager-uat.adf' "$root\out\filemanager.exe" 'uat-readme.txt' @{} '68000 boot'
+        Make-Uat 'filemanager-uat-accel.adf' "$root\out\030\filemanager.exe" 'uat-accel-readme.txt' `
+            @{ 'filemanager060' = "$root\out\060\filemanager.exe" } '030 boot + 060'
     }
 } finally {
     Pop-Location

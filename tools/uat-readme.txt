@@ -1,17 +1,13 @@
-FILE MANAGER - UAT DISK
+FILE MANAGER - UAT DISK 1 (68000)
 
 The disk boots the 68000 build, which runs on every Amiga
-(Kickstart 1.3 or later, 512K or more).
+(Kickstart 1.3 or later, 512K or more). After Quit
+(Right-Amiga+Q) you are at the CLI; type filemanager.exe to
+run it again.
 
-After Quit (Right-Amiga+Q) you are at the CLI. Type one of
-these to run a build for your CPU:
-
-  filemanager.exe   68000 build: any Amiga
-  filemanager030    68020/68030 build (refuses a plain 68000)
-  filemanager060    68040/68060 build (refuses a plain 68000)
-
-All three have the same features; the accelerated builds are
-compiled for speed instead of size.
+The 68020/030 and 68040/060 builds are on UAT disk 2
+(filemanager-uat-accel.adf). All builds have the same
+features; the accelerated ones are compiled for speed.
 
 ZipTest and LhaTest hold a few small sample ZIP and LHA/LZH
 archives (some deliberately broken) for browsing, extracting

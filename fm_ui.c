@@ -27,6 +27,7 @@
 #include "fm_volwatch.h"
 #include "fm_dragimg.h"
 #include "fm_notify.h"
+#include "fm_hist.h"
 
 #include <exec/types.h>
 #include <exec/memory.h>
@@ -89,6 +90,10 @@ static struct fm_cmd_def cmds[] = {
 	{ FM_CMD_ATTRS,        FM_MENU_FILE, 'I', FM_NEED_SEL, "Attributes..." },
 	{ FM_CMD_PROPS,        FM_MENU_FILE, 'S', 0,           "Properties..." },
 	SEP(FM_MENU_FILE),
+	{ FM_CMD_OPTIONS,      FM_MENU_FILE, 0,   0,           "Options" },
+	{ FM_CMD_TOOLBAR,      FM_MENU_FILE, 0,   FM_IS_TOGGLE | FM_IS_SUB,
+							"Address Toolbar" },
+	SEP(FM_MENU_FILE),
 	{ FM_CMD_QUIT,         FM_MENU_FILE, 'Q', 0,           "Quit" },
 	{ FM_CMD_CUT,          FM_MENU_EDIT, 'X', FM_NEED_SEL, "Cut" },
 	{ FM_CMD_CLIPCOPY,     FM_MENU_EDIT, 'C', FM_NEED_SEL, "Copy" },
@@ -115,6 +120,9 @@ static struct fm_cmd_def cmds[] = {
 	{ FM_CMD_DIRS_FIRST,   FM_MENU_VIEW, 0,   FM_IS_TOGGLE, "Drawers First" },
 	SEP(FM_MENU_VIEW),
 	{ FM_CMD_REFRESH,      FM_MENU_VIEW, 'U', FM_NEED_DIR, "Update" },
+	{ FM_CMD_BACK,         FM_MENU_VIEW, 'B', 0,           "Back" },
+	{ FM_CMD_FORWARD,      FM_MENU_VIEW, 'W', 0,           "Forward" },
+	{ FM_CMD_UP,           FM_MENU_VIEW, 0,   FM_NEED_DIR, "Up a Level" },
 	{ FM_CMD_KEYS,         FM_MENU_HELP, 'K', 0,           "Keys..." },
 	{ FM_CMD_ABOUT,        FM_MENU_HELP, 0,   0,           "About..." },
 };
@@ -135,6 +143,11 @@ static struct IntuiText item_text[NCMDS];
 static struct Image sep_image[NCMDS]; // separator lines (classic strip)
 #define SEP_H 5                       // separator item height in pixels
 static UBYTE item_menu_index[NCMDS]; // item number within its menu
+static UBYTE item_sub_index[NCMDS];  // subitem number, or NOSUB
+// The submenu marker after an item that has one (classic strip; one such
+// item in the strip: File > Options).
+static struct IntuiText sub_arrow;
+static int toolbar_on; // the address toolbar is shown (change address-toolbar)
 
 static struct Window *win;
 static struct fm_ui_state state;
@@ -181,6 +194,10 @@ int fm_cmd_enabled(int cmd, const struct fm_ui_state *st) {
 			continue;
 		if (HIDDEN(i))
 			return 0;
+		if (cmd == FM_CMD_BACK)
+			return fm_hist_can(-1);
+		if (cmd == FM_CMD_FORWARD)
+			return fm_hist_can(1);
 		// At the computer root with nothing selected, Rename renames the
 		// computer itself.
 		if (cmd == FM_CMD_RENAME && st->selected == 0 && !st->has_dir)
@@ -224,9 +241,11 @@ static void build_menus(void) {
 		// Widest label (+ shortcut column) decides the item box width.
 		for (i = 0; i < NCMDS; i++) {
 			WORD w;
-			if (cmds[i].menu != m)
+			if (cmds[i].menu != m || (cmds[i].needs & FM_IS_SUB))
 				continue;
 			w = (WORD)(strlen(cmds[i].label) * FONT_W);
+			if (i + 1 < NCMDS && (cmds[i + 1].needs & FM_IS_SUB))
+				w += 3 * FONT_W; // room for the submenu marker
 			if (cmds[i].key) // gap + Amiga glyph + key letter
 				w += 2 * FONT_W + COMMWIDTH + FONT_W;
 			if (cmds[i].needs & FM_IS_CHECK)
@@ -241,6 +260,57 @@ static void build_menus(void) {
 			struct IntuiText *t = &item_text[i];
 			if (cmds[i].menu != m)
 				continue;
+			item_sub_index[i] = NOSUB;
+			if (cmds[i].needs & FM_IS_SUB) {
+				// A submenu item: placed beside its parent (prev),
+				// numbered within it; the parent's row is not used up.
+				static WORD sub_w, sub_y;
+				static int sub_n;
+				struct MenuItem *last;
+				if (!prev)
+					continue;
+				if (!prev->SubItem) { // the first: size the box
+					int j;
+					sub_w = 0;
+					for (j = i; j < NCMDS && (cmds[j].needs & FM_IS_SUB); j++) {
+						WORD w = (WORD)(strlen(cmds[j].label) * FONT_W);
+						if (w > sub_w)
+							sub_w = w;
+					}
+					sub_w = (WORD)(sub_w + CHECKWIDTH + 8);
+					sub_y = 0;
+					sub_n = 0;
+				}
+				t->FrontPen = 0;
+				t->BackPen = 1;
+				t->DrawMode = JAM2;
+				t->LeftEdge = CHECKWIDTH;
+				t->TopEdge = 1;
+				t->ITextFont = 0;
+				t->IText = (UBYTE *)cmds[i].label;
+				t->NextText = 0;
+				it->LeftEdge = (WORD)(width - 2 * FONT_W);
+				it->TopEdge = sub_y;
+				it->Width = sub_w;
+				it->Height = ITEM_H;
+				it->Flags = ITEMTEXT | ITEMENABLED | HIGHCOMP;
+				if (cmds[i].needs & FM_IS_TOGGLE)
+					it->Flags |= CHECKIT | MENUTOGGLE;
+				it->ItemFill = (APTR)t;
+				it->NextItem = 0;
+				if (!prev->SubItem)
+					prev->SubItem = it;
+				else {
+					for (last = prev->SubItem; last->NextItem;
+					     last = last->NextItem)
+						;
+					last->NextItem = it;
+				}
+				item_menu_index[i] = item_menu_index[prev - items];
+				item_sub_index[i] = (UBYTE)sub_n++;
+				sub_y = (WORD)(sub_y + ITEM_H);
+				continue;
+			}
 			if (cmds[i].needs & FM_IS_SEP) {
 				// A 1-pixel line in the text pen across the box
 				// (an Image with no data: PlanePick 0 fills it
@@ -302,6 +372,19 @@ static void build_menus(void) {
 				}
 			}
 			it->ItemFill = (APTR)t;
+			if (i + 1 < NCMDS && (cmds[i + 1].needs & FM_IS_SUB)) {
+				// "Options  »": the marker at the right of the box
+				sub_arrow.FrontPen = 0;
+				sub_arrow.BackPen = 1;
+				sub_arrow.DrawMode = JAM2;
+				sub_arrow.LeftEdge = (WORD)(width - 2 * FONT_W - 2
+							     - t->LeftEdge);
+				sub_arrow.TopEdge = 0;
+				sub_arrow.ITextFont = 0;
+				sub_arrow.IText = (UBYTE *)"\xBB";
+				sub_arrow.NextText = 0;
+				t->NextText = &sub_arrow;
+			}
 			item_menu_index[i] = (UBYTE)n++;
 			if (prev)
 				prev->NextItem = it;
@@ -369,7 +452,7 @@ static int gt_menus(struct Screen *scr) {
 			if (cmds[i].menu != m)
 				continue;
 			e = &nm[n++];
-			e->nm_Type = NM_ITEM;
+			e->nm_Type = (cmds[i].needs & FM_IS_SUB) ? NM_SUB : NM_ITEM;
 			e->nm_UserData = (APTR)(ULONG)(i + 1);
 			if (cmds[i].needs & FM_IS_SEP) {
 				e->nm_Label = NM_BARLABEL;
@@ -403,9 +486,15 @@ static int gt_menus(struct Screen *scr) {
 	}
 	for (; mm; mm = mm->NextMenu)
 		for (it = mm->FirstItem; it; it = it->NextItem) {
+			struct MenuItem *s;
 			int c = (int)(ULONG)GTMENUITEM_USERDATA(it) - 1;
 			if (c >= 0 && c < NCMDS)
 				itemp[c] = it;
+			for (s = it->SubItem; s; s = s->NextItem) {
+				c = (int)(ULONG)GTMENUITEM_USERDATA(s) - 1;
+				if (c >= 0 && c < NCMDS)
+					itemp[c] = s;
+			}
 		}
 	return 1;
 }
@@ -421,11 +510,14 @@ static int item_checked(int i) {
 		return state.sort_rev;
 	if (c == FM_CMD_DIRS_FIRST)
 		return state.dirs_first;
+	if (c == FM_CMD_TOOLBAR)
+		return toolbar_on;
 	return 0;
 }
 
 static UWORD menu_number(int i) {
-	return (UWORD)FULLMENUNUM(cmds[i].menu, item_menu_index[i], NOSUB);
+	return (UWORD)FULLMENUNUM(cmds[i].menu, item_menu_index[i],
+				  item_sub_index[i]);
 }
 
 // Bring the strip in line with state: enable/disable items and set the
@@ -613,10 +705,14 @@ static WORD tree_w_max(void) {
 // width (the divider position, 1/3 by default, kept as a proportion so a
 // resize keeps it), the pane the rest; the information lines sit at the
 // bottom.
+static void tb_layout(WORD in_x, WORD *in_y, WORD in_w);
+
 static void layout(void) {
 	WORD in_x = win->BorderLeft + 2, in_y = win->BorderTop + 2;
 	WORD in_w = inner_w();
 	ULONG pm = fm_prefs_split() ? fm_prefs_split() : 333;
+
+	tb_layout(in_x, &in_y, in_w); // the address toolbar takes its row
 
 	status_y = (WORD)(win->Height - win->BorderBottom - 2 * ITEM_H);
 	tree_x = in_x;
@@ -635,9 +731,12 @@ static void layout(void) {
 	fm_pane_layout(win, pane_x, tree_y, pane_w, tree_h, FONT_W, ITEM_H);
 }
 
+static void draw_toolbar(void);
+
 static void draw_all(void) {
 	struct RastPort *rp = win->RPort;
 
+	draw_toolbar();
 	fm_tree_draw();
 	SetAPen(rp, 1); // tree | pane divider
 	Move(rp, div_x, tree_y);
@@ -701,6 +800,9 @@ static void busy(int on) {
 
 // The tree selection is the current directory (spec: selecting a tree node
 // navigates the pane).
+static int nav_from_hist; // navigate() for Back/Forward: no new entry
+static void tb_update(void);
+
 static void navigate(void) {
 	const struct fm_provider_ops *p;
 
@@ -709,6 +811,8 @@ static void navigate(void) {
 
 	state.has_dir = (UBYTE)fm_tree_selected_path(cur_path);
 	state.selected = 0; // a new directory starts with nothing selected
+	if (!nav_from_hist) // Back/Forward move in the history instead
+		fm_hist_push(cur_path);
 	recall_view();      // its own view and sort, if it has one
 	sync_menus();
 	p = cur_path[0] ? fm_provider_for_path(cur_path) : 0;
@@ -716,6 +820,7 @@ static void navigate(void) {
 		    && p->volinfo(cur_path, &free_kb, &(ULONG){ 0 }) == 0;
 	fm_pane_open(cur_path); // streams in from the event loop
 	fm_notify_watch(cur_path); // other programs' changes (2.0+)
+	tb_update();
 	draw_status();
 	busy(0); // the listing keeps it while it streams in
 }
@@ -1479,6 +1584,303 @@ static void cmd_paste(void) {
 	report2(h.op == FM_CLIP_CUT ? "Moved" : "Pasted", done, h.count, err,
 		skipped, skip_err);
 	after_op();
+}
+
+// ---- address toolbar (change address-toolbar) --------------------------------
+// One row above the tree and pane: Back, Forward, Up and Refresh buttons
+// (drawn here, clicks handled from MOUSEBUTTONS like the tree and pane),
+// then a string gadget with the location shown. Return in it goes to the
+// typed location; Esc (2.0+ hook, or typed on 1.3) puts the shown one
+// back. File > Options > Address Toolbar shows or hides the row.
+
+#define TB_BUTTONS 4
+static const UBYTE tb_cmd[TB_BUTTONS] = {
+	FM_CMD_BACK, FM_CMD_FORWARD, FM_CMD_UP, FM_CMD_REFRESH
+};
+static WORD tb_x, tb_y, tb_w, tb_h, tb_bw, tb_fx, tb_fw;
+static int tb_pressed = -1;           // the button held down
+static UBYTE tb_drawn[TB_BUTTONS];    // enabled state shown (2 = unknown)
+static struct Gadget tb_g;            // the location field
+static struct StringInfo tb_si;
+// No undo buffer: its 1.3 key (Right-Amiga+Q) is our Quit anyway.
+static UBYTE tb_buf[FM_MAX_PATH], tb_work[FM_MAX_PATH];
+static struct StringExtend tb_sx;
+static struct Hook tb_hook;
+static int tb_added;                  // tb_g is in the window's list
+static int tb_field_active;           // the user is typing in it
+#define TB_GADGET_ID 0x7B01
+
+static void tb_setup(void) {
+	memset(&tb_si, 0, sizeof(tb_si));
+	tb_si.Buffer = tb_buf;
+	tb_si.MaxChars = FM_MAX_PATH;
+	memset(&tb_g, 0, sizeof(tb_g));
+	tb_g.Flags = GFLG_GADGHCOMP;
+	tb_g.Activation = GACT_RELVERIFY | GACT_IMMEDIATE;
+	tb_g.GadgetType = GTYP_STRGADGET;
+	tb_g.SpecialInfo = (APTR)&tb_si;
+	tb_g.GadgetID = TB_GADGET_ID;
+	fm_string_esc(&tb_g, &tb_si, &tb_sx, &tb_hook, tb_work);
+}
+
+// The row's geometry; the tree and pane start below it (*in_y).
+static void tb_layout(WORD in_x, WORD *in_y, WORD in_w) {
+	if (tb_added) {
+		RemoveGadget(win, &tb_g);
+		tb_added = 0;
+	}
+	if (!toolbar_on)
+		return;
+	tb_x = in_x;
+	tb_y = *in_y;
+	tb_w = in_w;
+	tb_h = (WORD)(ITEM_H + 8);
+	tb_bw = (WORD)(FONT_W * 2 + 10);
+	tb_fx = (WORD)(tb_x + TB_BUTTONS * (tb_bw + 3) + 4);
+	tb_fw = (WORD)(tb_x + tb_w - tb_fx - 2);
+	*in_y = (WORD)(*in_y + tb_h + 2);
+	if (tb_fw < 4 * FONT_W)
+		return; // too narrow for a field (buttons still work)
+	tb_g.LeftEdge = (WORD)(tb_fx + 3);
+	tb_g.TopEdge = (WORD)(tb_y + 4);
+	tb_g.Width = (WORD)(tb_fw - 6);
+	tb_g.Height = (WORD)(ITEM_H - 1);
+	AddGadget(win, &tb_g, (UWORD)~0);
+	tb_added = 1;
+}
+
+static void tb_button_box(int k, WORD *x0, WORD *y0, WORD *x1, WORD *y1) {
+	*x0 = (WORD)(tb_x + k * (tb_bw + 3));
+	*y0 = (WORD)(tb_y + 1);
+	*x1 = (WORD)(*x0 + tb_bw - 1);
+	*y1 = (WORD)(tb_y + tb_h - 2);
+}
+
+static void tb_frame(WORD x0, WORD y0, WORD x1, WORD y1) {
+	struct RastPort *rp = win->RPort;
+	Move(rp, x0, y0);
+	Draw(rp, x1, y0);
+	Draw(rp, x1, y1);
+	Draw(rp, x0, y1);
+	Draw(rp, x0, y0);
+}
+
+// A button: frame, then its picture - dotted when it cannot act.
+static void tb_draw_button(int k) {
+	struct RastPort *rp = win->RPort;
+	WORD x0, y0, x1, y1, cx, cy;
+	int en = fm_cmd_enabled(tb_cmd[k], &state);
+
+	tb_button_box(k, &x0, &y0, &x1, &y1);
+	cx = (WORD)((x0 + x1) / 2);
+	cy = (WORD)((y0 + y1) / 2);
+	SetAPen(rp, 0);
+	RectFill(rp, (WORD)(x0 + 1), (WORD)(y0 + 1), (WORD)(x1 - 1),
+		 (WORD)(y1 - 1));
+	SetAPen(rp, 1);
+	tb_frame(x0, y0, x1, y1);
+	if (!en) {
+		rp->LinePtrn = 0xAAAA;
+		rp->Flags |= FRST_DOT;
+		rp->linpatcnt = 15;
+	}
+	switch (k) {
+	case 0: // back: an arrow to the left
+	case 1: { // forward: to the right
+		WORD s = (WORD)(k ? 1 : -1);
+		Move(rp, (WORD)(cx - 5 * s), cy);
+		Draw(rp, (WORD)(cx + 5 * s), cy);
+		Move(rp, (WORD)(cx + 2 * s), (WORD)(cy - 3));
+		Draw(rp, (WORD)(cx + 5 * s), cy);
+		Draw(rp, (WORD)(cx + 2 * s), (WORD)(cy + 3));
+		break;
+	}
+	case 2: // up: an arrow pointing up
+		Move(rp, cx, (WORD)(cy + 4));
+		Draw(rp, cx, (WORD)(cy - 3));
+		Move(rp, (WORD)(cx - 4), cy);
+		Draw(rp, cx, (WORD)(cy - 3));
+		Draw(rp, (WORD)(cx + 4), cy);
+		break;
+	default: // refresh: an open ring with an arrowhead
+		Move(rp, (WORD)(cx + 4), (WORD)(cy - 3));
+		Draw(rp, (WORD)(cx - 3), (WORD)(cy - 3));
+		Draw(rp, (WORD)(cx - 5), (WORD)(cy - 1));
+		Draw(rp, (WORD)(cx - 5), (WORD)(cy + 1));
+		Draw(rp, (WORD)(cx - 3), (WORD)(cy + 3));
+		Draw(rp, (WORD)(cx + 4), (WORD)(cy + 3));
+		Draw(rp, (WORD)(cx + 5), (WORD)(cy + 1));
+		Move(rp, (WORD)(cx + 2), (WORD)(cy - 5));
+		Draw(rp, (WORD)(cx + 4), (WORD)(cy - 3));
+		Draw(rp, (WORD)(cx + 2), (WORD)(cy - 1));
+		break;
+	}
+	rp->LinePtrn = 0xFFFF;
+	rp->Flags |= FRST_DOT;
+	rp->linpatcnt = 15;
+	if (tb_pressed == k) { // held down: shown inverted
+		SetDrMd(rp, COMPLEMENT);
+		RectFill(rp, (WORD)(x0 + 1), (WORD)(y0 + 1), (WORD)(x1 - 1),
+			 (WORD)(y1 - 1));
+		SetDrMd(rp, JAM2);
+	}
+	tb_drawn[k] = (UBYTE)en;
+}
+
+// The field shows the location (unless the user is typing in it).
+static void tb_set_field(void) {
+	const char *s = cur_path[0] ? cur_path : fm_prefs_computer_name();
+	int i;
+	if (!tb_added)
+		return;
+	for (i = 0; i < FM_MAX_PATH - 1 && s[i]; i++)
+		tb_buf[i] = (UBYTE)s[i];
+	tb_buf[i] = 0;
+	tb_si.NumChars = (WORD)i;
+	tb_si.BufferPos = 0;
+	tb_si.DispPos = 0;
+	RefreshGList(&tb_g, win, 0, 1);
+}
+
+static void draw_toolbar(void) {
+	struct RastPort *rp = win->RPort;
+	int k;
+	if (!toolbar_on)
+		return;
+	for (k = 0; k < TB_BUTTONS; k++)
+		tb_draw_button(k);
+	SetAPen(rp, 1);
+	if (tb_added) // the field's frame
+		tb_frame(tb_fx, (WORD)(tb_y + 1), (WORD)(tb_fx + tb_fw - 1),
+			 (WORD)(tb_y + tb_h - 2));
+	Move(rp, tb_x, (WORD)(tb_y + tb_h)); // the line under the row
+	Draw(rp, (WORD)(tb_x + tb_w - 1), (WORD)(tb_y + tb_h));
+	if (!tb_field_active)
+		tb_set_field();
+}
+
+// After a navigation or a change of state: buttons whose state changed,
+// and the field.
+static void tb_update(void) {
+	int k;
+	if (!toolbar_on || !win)
+		return;
+	for (k = 0; k < TB_BUTTONS; k++)
+		if (tb_drawn[k] != fm_cmd_enabled(tb_cmd[k], &state))
+			tb_draw_button(k);
+	if (!tb_field_active)
+		tb_set_field();
+}
+
+// Which button is at (x, y), or -1.
+static int tb_button_at(WORD x, WORD y) {
+	int k;
+	if (!toolbar_on)
+		return -1;
+	for (k = 0; k < TB_BUTTONS; k++) {
+		WORD x0, y0, x1, y1;
+		tb_button_box(k, &x0, &y0, &x1, &y1);
+		if (x >= x0 && x <= x1 && y >= y0 && y <= y1)
+			return k;
+	}
+	return -1;
+}
+
+// ---- going to locations: Back, Forward, Up, a typed path ---------------------
+
+static int dispatch(int cmd);
+
+// Show where the tree can reveal path ("" = the computer root): 1 if it
+// exists. Quiet: no requester for a missing disk.
+static int show_location(const char *path) {
+	const struct fm_provider_ops *p;
+	struct fm_entry e;
+	APTR old;
+	int ok;
+	if (!path[0]) {
+		fm_tree_select_node(0);
+		return 1;
+	}
+	old = fm_sys_quiet();
+	p = fm_provider_for_path(path);
+	ok = p && p->stat(path, &e) == 0 && fm_tree_reveal(path);
+	fm_sys_loud(old);
+	return ok;
+}
+
+static void go_history(int dir) {
+	static char where[FM_MAX_PATH];
+	const char *p;
+	op_msg[0] = 0; // an old message would hide where we are now
+	while ((p = fm_hist_peek(dir)) != 0) {
+		memcpy(where, p, strlen(p) + 1);
+		if (show_location(where)) {
+			fm_hist_move(dir);
+			nav_from_hist = 1;
+			fm_tree_draw();
+			navigate();
+			nav_from_hist = 0;
+			return;
+		}
+		fm_hist_drop(dir); // gone: skip it
+		(fm_bat(op_msg, sizeof(op_msg)), fm_bs(where[0] ? where : "?"),
+		 fm_bs(" is no longer available"));
+	}
+	sync_menus();
+	tb_update();
+	draw_status();
+}
+
+// A location typed into the field: its volume path in the tree and pane;
+// a file shows its drawer with the file selected.
+static void go_typed(const char *text) {
+	static char full[FM_MAX_PATH], parent[FM_MAX_PATH];
+	const struct fm_provider_ops *p;
+	struct fm_entry e;
+	const char *t = text;
+	int ok = 0, l, cut;
+	APTR old;
+
+	while (*t == ' ')
+		t++;
+	op_msg[0] = 0;
+	if (!*t || fm_name_cmp(t, fm_prefs_computer_name()) == 0) {
+		fm_tree_select_node(0);
+		fm_tree_draw();
+		navigate();
+		return;
+	}
+	busy(1);
+	if (fm_provider_canonical(t, full) == 0) {
+		old = fm_sys_quiet();
+		if (fm_tree_reveal(full)) {
+			ok = 1;
+		} else { // perhaps a file: its drawer
+			l = (int)strlen(full);
+			for (cut = l - 1; cut > 0 && full[cut] != '/' && full[cut] != ':';
+			     cut--)
+				;
+			if (cut > 0 && cut < l - 1) {
+				memcpy(parent, full, (unsigned long)cut + 1);
+				parent[full[cut] == ':' ? cut + 1 : cut] = 0;
+				p = fm_provider_for_path(full);
+				if (p && p->stat(full, &e) == 0 && !e.is_dir
+				    && fm_tree_reveal(parent))
+					ok = 2;
+			}
+		}
+		fm_sys_loud(old);
+	}
+	if (!ok) {
+		busy(0);
+		(fm_bat(op_msg, sizeof(op_msg)), fm_bs("Not found: "), fm_bs(t));
+		draw_status();
+		return; // the field keeps what was typed
+	}
+	fm_tree_draw();
+	navigate();
+	if (ok == 2) // the file, once the listing is in
+		fm_pane_select_when_loaded(full + cut + 1);
 }
 
 // ---- drag & drop (task 4.5) ---------------------------------------------------
@@ -2791,6 +3193,9 @@ static void cmd_keys(void) {
 		{ "Del", "Delete" },
 		{ "Esc", "Cancel; stop a search" },
 		{ "Help", "This list" },
+		{ "Backspace", "Up a level" },
+		{ "R-Amiga+B / W", "Back / Forward" },
+		{ "R-Amiga+L", "Type a location (toolbar)" },
 		{ "R-Amiga+key", "Menu shortcuts (see menus)" },
 		{ "Right button", "Context menu" },
 	};
@@ -3172,6 +3577,29 @@ static int dispatch_cmd(int cmd) {
 		fm_tree_draw();
 		navigate();
 		break;
+	case FM_CMD_BACK:
+		go_history(-1);
+		break;
+	case FM_CMD_FORWARD:
+		go_history(1);
+		break;
+	case FM_CMD_UP:
+		op_msg[0] = 0;
+		if (fm_tree_select_parent()) {
+			fm_tree_draw();
+			navigate();
+		}
+		break;
+	case FM_CMD_TOOLBAR: // File > Options > Address Toolbar
+		toolbar_on = !toolbar_on;
+		fm_prefs_set_toolbar(toolbar_on);
+		tb_field_active = 0;
+		clear_interior();
+		layout();
+		draw_all();
+		break;
+	case FM_CMD_OPTIONS: // only opens its submenu
+		break;
 	default:
 		// Other commands are wired up by tasks 5.x.
 		break;
@@ -3213,6 +3641,16 @@ static int handle_rawkey(UWORD code, UWORD qual) {
 	}
 	if (code & RAWKEY_UP)
 		return 0;
+	if (!dragging && code == 0x41) // Backspace: up a level
+		return fm_cmd_enabled(FM_CMD_UP, &state) ? dispatch(FM_CMD_UP) : 0;
+	if (!dragging && code == 0x28 && (qual & IEQUALIFIER_RCOMMAND)) {
+		if (tb_added) { // Right-Amiga+L: type a location
+			tb_si.BufferPos = tb_si.NumChars; // to append or edit
+			ActivateGadget(&tb_g, win, 0);
+			tb_field_active = 1;
+		}
+		return 0;
+	}
 	if (dragging) { // Esc (or any key) cancels a drag in progress
 		if (code == RAWKEY_ESC) {
 			drag_end_visual();
@@ -3356,6 +3794,11 @@ int fm_ui_run(void) {
 			SetWindowTitles(win, (UBYTE *)title, (UBYTE *)~0);
 		}
 	}
+	fm_hist_init();             // Back/Forward (scratch pool)
+	toolbar_on = fm_prefs_toolbar();
+	tb_setup();
+	for (i = 0; i < TB_BUTTONS; i++)
+		tb_drawn[i] = 2;
 	layout();
 	navigate(); // starts at the computer root
 	draw_all();
@@ -3442,6 +3885,24 @@ int fm_ui_run(void) {
 				// bits (and the keyboard mouse adds Amiga + Alt).
 				if (splitting && code == SELECTUP) {
 					split_end();
+					break;
+				}
+				if (code == SELECTDOWN)
+					tb_field_active = 0; // a click ends typing
+				if (tb_pressed >= 0 && code == SELECTUP) {
+					int k = tb_pressed;
+					tb_pressed = -1;
+					tb_draw_button(k); // up again
+					if (tb_button_at(mx, my) == k)
+						quit = dispatch(tb_cmd[k]);
+					break;
+				}
+				if (code == SELECTDOWN && tb_button_at(mx, my) >= 0) {
+					int k = tb_button_at(mx, my);
+					if (fm_cmd_enabled(tb_cmd[k], &state)) {
+						tb_pressed = k;
+						tb_draw_button(k); // held down
+					}
 					break;
 				}
 				if (code == SELECTDOWN && on_divider(mx, my)) {
@@ -3557,6 +4018,22 @@ int fm_ui_run(void) {
 			case IDCMP_GADGETDOWN:
 			case IDCMP_GADGETUP:
 			case IDCMP_MOUSEMOVE:
+				if (addr == (APTR)&tb_g && cls == IDCMP_GADGETDOWN) {
+					tb_field_active = 1;
+					break;
+				}
+				if (addr == (APTR)&tb_g && cls == IDCMP_GADGETUP) {
+					int esc = code == FM_ESC_CODE, k;
+					tb_field_active = 0;
+					for (k = 0; tb_buf[k]; k++)
+						if (tb_buf[k] == FM_ESC_CODE)
+							esc = 1; // 1.3: Esc typed in
+					if (esc)
+						tb_set_field(); // back to the location
+					else
+						go_typed((const char *)tb_buf);
+					break;
+				}
 				if (banding && cls == IDCMP_MOUSEMOVE) {
 					if (fm_pane_band_move(mx, my))
 						draw_status(); // running count
@@ -3601,6 +4078,13 @@ int fm_ui_run(void) {
 		busy(0); // (any tree work above is done; loading keeps it)
 		if (!quit && fm_pane_loading()) {
 			fm_pane_step();
+			if (!fm_pane_loading()) { // done: it may have selected one
+				ULONG n = fm_pane_selected_count();
+				if (n != state.selected) {
+					state.selected = (UWORD)(n > 0xFFFF ? 0xFFFF : n);
+					sync_menus();
+				}
+			}
 			draw_status(); // running count
 		}
 		if (!quit && fm_find_active()) {

@@ -48,6 +48,9 @@ void fm_pane_open(const char *path);
 // cursor are kept; the new listing paints over the old one. Returns 0
 // when there is nothing to re-list (results, still loading, the root).
 int fm_pane_relist(void);
+// Select the entry called name (only it) once the listing now streaming
+// in is complete, and scroll to it (change address-toolbar).
+void fm_pane_select_when_loaded(const char *name);
 // Read the next few entries if a listing is in progress. Returns 1 while
 // more remain (the caller should keep calling between input events).
 int fm_pane_step(void);

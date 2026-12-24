@@ -76,6 +76,14 @@ int fm_provider_drive_kind(const char *dev) {
 	return FM_DRIVE_HD;
 }
 
+int fm_provider_canonical(const char *in, char *out) {
+	int i;
+	for (i = 0; i < provider_count; i++)
+		if (providers[i]->canonical)
+			return providers[i]->canonical(in, out);
+	return FM_ERR_NOTFOUND;
+}
+
 const struct fm_provider_ops *fm_provider_archiver(int k) {
 	int i;
 	for (i = 0; i < provider_count; i++)

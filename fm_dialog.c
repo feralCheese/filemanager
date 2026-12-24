@@ -1073,6 +1073,23 @@ static int pick_goto_typed(void) {
 	return 1;
 }
 
+void fm_string_esc(struct Gadget *g, struct StringInfo *si,
+		   struct StringExtend *sx, struct Hook *hook, UBYTE *work) {
+	if (IntuitionBase->LibNode.lib_Version < 37 || !GfxBase
+	    || !GfxBase->DefaultFont)
+		return; // 1.3: Esc arrives in the buffer as ESC_CODE
+	memset(sx, 0, sizeof(*sx));
+	memset(hook, 0, sizeof(*hook));
+	hook->h_Entry = (HOOKFUNC)fm_esc_hook_entry;
+	sx->Font = GfxBase->DefaultFont;
+	sx->Pens[0] = sx->ActivePens[0] = PEN_TEXT;
+	sx->Pens[1] = sx->ActivePens[1] = PEN_BG;
+	sx->EditHook = hook;
+	sx->WorkBuffer = work;
+	si->Extension = sx;
+	g->Flags |= GFLG_STRINGEXTEND;
+}
+
 int fm_pick_drawer(struct Window *parent, const char *title, const char *what,
 		   const char *ok_label, char *path) {
 	static struct button parent_b, ok, cancel;

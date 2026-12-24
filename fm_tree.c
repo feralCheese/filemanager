@@ -445,6 +445,16 @@ int fm_tree_init(void) {
 	return 1;
 }
 
+static void scroll_to_selected(void);
+
+int fm_tree_select_parent(void) {
+	if (selected == 0 || selected == NONE)
+		return 0;
+	selected = nodes[selected].parent;
+	scroll_to_selected();
+	return 1;
+}
+
 int fm_tree_refresh_selected(void) {
 	// Only a level that has been read: an unread one is read on expand.
 	if (selected == 0 || selected == NONE

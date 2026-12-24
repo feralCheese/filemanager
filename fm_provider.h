@@ -172,6 +172,14 @@ struct fm_provider_ops {
 	// entry, "DF0") is - FM_DRIVE_* - from what the drive reports, not
 	// its name; no disk is read (change drive-icons).
 	int (*drive_kind)(const char *dev);
+
+	// Optional (may be NULL): in, a full location as typed ("SYS:Prefs",
+	// "DF0:", "Work:a.lha/sub"), as the path the browser uses (volume
+	// name, "Workbench:Prefs"): drive and assign names become the volume
+	// path; a part past what exists (inside an archive) is kept as typed.
+	// Quiet (no requesters). Returns 0 or FM_ERR_NOTFOUND (change
+	// address-toolbar).
+	int (*canonical)(const char *in, char *out);
 };
 
 // Drive kinds for volume icons (change drive-icons). Unknown drives are
@@ -200,6 +208,10 @@ int fm_provider_browsable(const char *path);
 // The kind of drive dev is (FM_DRIVE_*), from the first provider that
 // knows; FM_DRIVE_HD when none does.
 int fm_provider_drive_kind(const char *dev);
+
+// A typed location as the browser's path (see canonical()), by the first
+// provider that offers it. Returns 0 or FM_ERR_NOTFOUND.
+int fm_provider_canonical(const char *in, char *out);
 
 // All providers' roots (see roots()), in registration order; returns the
 // count (at most max).

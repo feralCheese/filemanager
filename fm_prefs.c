@@ -17,9 +17,11 @@ extern struct DosLibrary *DOSBase;
 
 #define KEY_COMPUTER "COMPUTER="
 #define KEY_SPLIT "SPLIT="
+#define KEY_TOOLBAR "TOOLBAR="
 #define KEY_FOLDER "FOLDER="
 static char computer[FM_MAX_NAME] = "Amiga";
 static UWORD split_pm; // tree share of the width in 1/1000, 0 = default
+static UBYTE toolbar_off; // the address toolbar was switched off
 static int dirty;      // folder views / split changed since the last save
 
 // Folder views, most recently changed first.
@@ -84,8 +86,11 @@ static int num(const char **p) { // decimal at *p, then past one ','
 
 static void parse_line(const char *l, int len) {
 	int kc = (int)sizeof(KEY_COMPUTER) - 1, ks = (int)sizeof(KEY_SPLIT) - 1;
-	int kf = (int)sizeof(KEY_FOLDER) - 1;
-	if (len >= kc && !strncmp(l, KEY_COMPUTER, kc)) {
+	int kf = (int)sizeof(KEY_FOLDER) - 1, kt = (int)sizeof(KEY_TOOLBAR) - 1;
+	if (len >= kt && !strncmp(l, KEY_TOOLBAR, kt)) {
+		const char *p = l + kt;
+		toolbar_off = (UBYTE)(num(&p) == 0);
+	} else if (len >= kc && !strncmp(l, KEY_COMPUTER, kc)) {
 		set_name(l + kc, len - kc);
 	} else if (len >= ks && !strncmp(l, KEY_SPLIT, ks)) {
 		const char *p = l + ks;
@@ -177,6 +182,8 @@ static int write_file(const char *name) {
 	     && put_str(fh, "\n");
 	if (ok && split_pm)
 		ok = put_str(fh, KEY_SPLIT) && put_num(fh, split_pm, '\n');
+	if (ok && toolbar_off) // absent means shown
+		ok = put_str(fh, KEY_TOOLBAR) && put_num(fh, 0, '\n');
 	for (i = 0; ok && i < nfolders; i++) {
 		const struct fview *f = &folders[i];
 		ok = put_str(fh, KEY_FOLDER) && put_num(fh, f->view, ',')
@@ -211,6 +218,17 @@ int fm_prefs_set_computer_name(const char *name) {
 
 UWORD fm_prefs_split(void) {
 	return split_pm;
+}
+
+int fm_prefs_toolbar(void) {
+	return !toolbar_off;
+}
+
+void fm_prefs_set_toolbar(int on) {
+	if (!on != toolbar_off) {
+		toolbar_off = (UBYTE)!on;
+		dirty = 1;
+	}
 }
 
 void fm_prefs_set_split(UWORD pm) {

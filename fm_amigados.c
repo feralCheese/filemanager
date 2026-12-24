@@ -12,6 +12,8 @@
 #include "fm_doslist.h"
 
 #include <exec/types.h>
+#include <exec/memory.h>
+#include <proto/exec.h>
 #include <proto/dos.h>
 #include <dos/dos.h>
 #include <dos/dosextens.h>
@@ -377,6 +379,120 @@ int fm_ados_volinfo(const char *path, ULONG *free_kb, ULONG *total_kb) {
 	return 0;
 }
 
+// ---- typed locations (change address-toolbar) -------------------------------
+// The longest leading part of the text that AmigaDOS can Lock (whole text,
+// then cut back at each '/', then just "NAME:") is turned into its volume
+// path - NameFromLock on 2.0+, a ParentDir/Examine walk on 1.3 - and the
+// rest (inside an archive) is appended as typed.
+
+static int lock_path(BPTR lock, char *out) {
+	struct FileInfoBlock *fib;
+	char tmp[FM_MAX_PATH];
+	BPTR l, parent;
+	int len = 0, ok = 1;
+
+	if (DOSBase->dl_lib.lib_Version >= 36)
+		return NameFromLock(lock, (STRPTR)out, FM_MAX_PATH) ? 0
+								   : FM_ERR_NOTFOUND;
+	fib = (struct FileInfoBlock *)AllocMem(sizeof(*fib), MEMF_PUBLIC);
+	if (!fib)
+		return FM_ERR_NOMEM;
+	out[0] = 0;
+	l = DupLock(lock);
+	while (l && ok) {
+		int nl, i;
+		if (!Examine(l, fib)) {
+			ok = 0;
+			break;
+		}
+		parent = ParentDir(l);
+		nl = (int)strlen((const char *)fib->fib_FileName);
+		// out = name + (':' at the top, else '/') + out
+		if (nl + 1 + len >= FM_MAX_PATH) {
+			ok = 0;
+			UnLock(parent);
+			break;
+		}
+		memcpy(tmp, out, (unsigned long)len + 1);
+		memcpy(out, fib->fib_FileName, (unsigned long)nl);
+		out[nl] = parent ? '/' : ':';
+		for (i = 0; i <= len; i++)
+			out[nl + 1 + i] = tmp[i];
+		len += nl + 1;
+		UnLock(l);
+		l = parent;
+	}
+	if (l)
+		UnLock(l);
+	FreeMem(fib, sizeof(*fib));
+	if (ok && len > 1 && out[len - 1] == '/')
+		out[--len] = 0; // "Vol:dir/" -> "Vol:dir"
+	return ok ? 0 : FM_ERR_NOTFOUND;
+}
+
+static int fm_ados_canonical(const char *in, char *out) {
+	char t[FM_MAX_PATH];
+	int len = 0, colon = -1, k, err = FM_ERR_NOTFOUND;
+	APTR old;
+
+	for (k = 0; in[k] && len < FM_MAX_PATH - 1; k++)
+		if (in[k] >= ' ') { // (an Esc typed on 1.3)
+			if (in[k] == ':' && colon < 0)
+				colon = len;
+			t[len++] = in[k];
+		}
+	while (len && t[len - 1] == ' ')
+		len--;
+	t[len] = 0;
+	if (colon < 1)
+		return FM_ERR_NOTFOUND; // a full location: NAME:...
+	old = fm_sys_quiet();
+	for (k = len; k > colon; k--) {
+		BPTR l;
+		char save;
+		if (k < len && t[k] != '/')
+			continue;
+		save = t[k];
+		t[k] = 0;
+		l = Lock((CONST_STRPTR)t, ACCESS_READ);
+		t[k] = save;
+		if (!l)
+			continue;
+		err = lock_path(l, out);
+		UnLock(l);
+		if (!err && k < len) { // append the rest ("/sub" after an archive)
+			int ol = (int)strlen(out), j = k;
+			if (t[j] == '/' && ol && out[ol - 1] == ':')
+				j++; // "Vol:" + "/a" -> "Vol:a"; else keep the '/'
+			while (t[j] && ol < FM_MAX_PATH - 1)
+				out[ol++] = t[j++];
+			out[ol] = 0;
+		}
+		break;
+	}
+	if (err && k == colon) { // nothing locked: try just "NAME:"
+		BPTR l;
+		char save = t[colon + 1];
+		t[colon + 1] = 0;
+		l = Lock((CONST_STRPTR)t, ACCESS_READ);
+		t[colon + 1] = save;
+		if (l) {
+			err = lock_path(l, out);
+			UnLock(l);
+			if (!err) {
+				int ol = (int)strlen(out), j = colon + 1;
+				if (t[j] == '/')
+					j++;
+				while (t[j] && ol < FM_MAX_PATH - 1)
+					out[ol++] = t[j++];
+				out[ol] = 0;
+			}
+		}
+	}
+	fm_sys_loud(old);
+	return err;
+}
+
 static int fm_ados_roots(char name[][FM_MAX_NAME], char dev[][FM_MAX_DEV],
 			 int max) {
 	return fm_doslist_volumes(name, dev, max);
@@ -405,4 +521,5 @@ const struct fm_provider_ops fm_amigados_ops = {
 	.volinfo = fm_ados_volinfo,
 	.roots = fm_ados_roots, // mounted volumes from the DosList
 	.drive_kind = fm_doslist_drive_kind, // from the drive's device node
+	.canonical = fm_ados_canonical, // typed locations as volume paths
 };

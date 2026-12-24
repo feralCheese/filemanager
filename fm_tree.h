@@ -42,6 +42,9 @@ int fm_tree_refresh(void);
 // (change auto-refresh): new or removed sub-drawers of the drawer shown.
 // Returns 0 or FM_ERR_*.
 int fm_tree_refresh_selected(void);
+// Select the selected node's parent (a volume's is the computer root).
+// Returns 0 at the computer root (change address-toolbar).
+int fm_tree_select_parent(void);
 
 // Re-read only the volume list (no disk is read: mounted volumes come from
 // the DOS list), for disks inserted and removed (change volume-events).
